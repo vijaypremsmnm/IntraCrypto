@@ -4,20 +4,20 @@ from __future__ import annotations
 from typing import Mapping
 
 EXPIRY_CLOCK = "17:30"          # Delta settles one BTC option expiry every day at this time (IST)
-DEFAULT_STEP = 100              # strike interval used by the backtest; a live run reads the listed strikes
+DEFAULT_STEP = 200              # strike interval used by the backtest; a live run reads the listed strikes
 CONTRACT_BTC = 0.001            # one lot (contract) in BTC
 MARGIN_PCT = 0.095              # margin estimate = quantity x spot x this
 
 # name: (default, lowest, highest)
-LIMITS = {"step": (0, 0, 1000), "trigger_steps": (2, 1, 10), "max_cycles": (0, 0, 300), "lots": (100, 1, 100000), "lot_size": (0, 0, 5000),
+LIMITS = {"step": (0, 0, 1000), "trigger_steps": (4, 1, 10), "max_cycles": (0, 0, 300), "lots": (50, 1, 100000), "lot_size": (0, 0, 5000),
           "slippage_points": (2.0, 0, 20), "iv_multiplier": (1.3, 0.2, 2.0), "risk_free_rate": (0.065, 0, 0.2), "poll_sec": (2, 1, 60),
           "profit_lock_pct": (0, 0, 100), "total_lock_pct": (0, 0, 10000), "day_loss_pct": (0, 0, 100),
-          "rec_sl_pct": (2, 0.05, 100), "rec_day_loss_pct": (0, 0, 100), "rec_capital": (0, 0, 1000000000), "rec_target_pct": (100, 0, 1000), "rec_extra_lots_pct": (0, 0, 100),      # BTC / ETH first-half recovery (recovery.py)
-          "usd_inr": (92.2, 1, 500), "fee_pct": (0.01, 0, 2), "fee_cap_pct": (3.5, 0, 100), "gst_pct": (18, 0, 100)}      # the last four: crypto only      # 0 = off. profit_lock_pct: stop for the DAY once the day's net P&L reaches this % of the capital used.
+          "rec_sl_pct": (1.75, 0.05, 100), "rec_day_loss_pct": (0, 0, 100), "rec_capital": (0, 0, 1000000000), "rec_target_pct": (200, 0, 1000), "rec_extra_lots_pct": (0, 0, 100),      # BTC / ETH first-half recovery (recovery.py)
+          "usd_inr": (85, 1, 500), "fee_pct": (0.01, 0, 2), "fee_cap_pct": (3.5, 0, 100), "gst_pct": (18, 0, 100)}      # the last four: crypto only      # 0 = off. profit_lock_pct: stop for the DAY once the day's net P&L reaches this % of the capital used.
 # total_lock_pct: stop for good once the CUMULATIVE return (the Cum % column: earlier days + today) reaches this %.
 # day_loss_pct: stop-loss, close and stop for the day once the day's net P&L falls to minus this % of the capital used
 TEXT = {"entry_time": "00:00", "exit_time": "23:59", "roll_time": "17:15",
-        "rec_s1_start": "00:00", "rec_ref": "05:30", "rec_s1_exit": "11:55", "rec_s2_start": "13:00", "rec_s2_exit": "17:15"}
+        "rec_s1_start": "00:00", "rec_ref": "05:30", "rec_s1_exit": "15:58", "rec_s2_start": "16:00", "rec_s2_exit": "17:15"}
 CHOICES = {"rec_enabled": ("on", "off"), "repeat_strike": ("allow", "wait"), "at_max_cycles": ("close", "hold")}
 DEFAULTS = dict({k: v[0] for k, v in LIMITS.items()}, **TEXT, at_max_cycles="close", repeat_strike="allow", rec_enabled="on")
 

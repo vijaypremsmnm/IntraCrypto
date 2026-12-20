@@ -17,7 +17,7 @@ def at(hhmm, day=DAY):
 def settings(**kw):
     return rec.window(cfg.settings(dict({"underlying": "BTC", "slippage_points": 0, "lots": 1000, "trigger_steps": 10, "step": 1000,
                                          "rec_capital": 100000, "fee_pct": 0, "usd_inr": 100,
-                                         "rec_sl_pct": 2, "rec_day_loss_pct": 0, "rec_target_pct": 0}, **kw)))
+                                         "rec_sl_pct": 2, "rec_day_loss_pct": 0, "rec_target_pct": 0, "rec_s1_exit": "11:55", "rec_s2_start": "13:00"}, **kw)))
 
 
 class Book:
@@ -173,13 +173,13 @@ class SettingsAndBacktest(unittest.TestCase):
     def test_defaults_and_validation(self):
         s = cfg.settings({"underlying": "BTC"})
         self.assertEqual((s["recovery"], s["rec_sl_pct"], s["rec_s1_start"], s["rec_ref"], s["rec_s1_exit"], s["rec_s2_start"], s["rec_s2_exit"]),
-                         (True, 2, "00:00", "05:30", "11:55", "13:00", "17:15"))
-        self.assertEqual((s["rec_day_loss_pct"], s["rec_target_pct"]), (0, 100))
-        for day_limit in (1, 2):                                          # no room for recovery: refused, not silently changed
+                         (True, 1.75, "00:00", "05:30", "15:58", "16:00", "17:15"))
+        self.assertEqual((s["rec_day_loss_pct"], s["rec_target_pct"], s["usd_inr"], s["step"], s["trigger_steps"], s["lots"]), (0, 200, 85, 200, 4, 50))
+        for day_limit in (1, 1.75):                                          # no room for recovery: refused, not silently changed
             with self.assertRaises(ValueError):
                 cfg.settings({"underlying": "BTC", "rec_day_loss_pct": day_limit})
         self.assertFalse(cfg.settings({"underlying": "BTC", "rec_enabled": "off"})["recovery"])
-        for bad in ({"rec_s2_start": "11:00"}, {"rec_s2_exit": "17:20"}, {"rec_ref": "12:00"}, {"rec_s1_start": "12:00"}, {"rec_s2_start": "bad"}):
+        for bad in ({"rec_s2_start": "11:00"}, {"rec_s2_exit": "17:20"}, {"rec_ref": "16:00"}, {"rec_s1_start": "12:00"}, {"rec_s2_start": "bad"}):
             with self.assertRaises(ValueError):
                 cfg.settings(dict({"underlying": "BTC"}, **bad))
 
@@ -210,7 +210,7 @@ class Overnight(unittest.TestCase):
         s = cfg.settings({"underlying": "BTC", "rec_s1_start": "23:30", "entry_time": "23:30"})
         self.assertTrue(s["rec_overnight"])
         self.assertFalse(cfg.settings({"underlying": "BTC"})["rec_overnight"])
-        for bad in ({"rec_s1_start": "12:30"}, {"rec_s1_start": "17:00"}, {"rec_s1_start": "23:30", "rec_ref": "14:00"}):
+        for bad in ({"rec_s1_start": "12:30"}, {"rec_s1_start": "17:00"}, {"rec_s1_start": "23:30", "rec_ref": "16:30"}):
             with self.assertRaises(ValueError):
                 cfg.settings(dict({"underlying": "BTC"}, **bad))
 
