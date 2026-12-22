@@ -75,6 +75,23 @@ def _move(eng: Engine, a: float, b: float, ts: pd.Timestamp) -> None:
     eng.on_price(ts, b)
 
 
+def play_bar(eng, ts: pd.Timestamp, o: float, h: float, l: float, c: float, minute: int, xm: int, first: bool = False) -> bool:
+    """One completed 1-minute candle through the engine: the single rule set shared by this backtest and the live paper runner's candle
+    execution mode. minute = minutes since the session day's midnight; first = the first candle of the run. True when the day is over."""
+    if minute >= xm:
+        eng.on_price(ts, o)                                            # square-off at the open of the exit bar
+        return True
+    mid = ts + pd.Timedelta(seconds=30)
+    if first or minute in getattr(eng, "boundaries", ()):
+        eng.on_price(ts, o)                                            # entries and session square-offs fill at the bar's open
+    # open -> nearer extreme -> farther extreme -> close
+    near, far = ((h, l) if abs(h - o) <= abs(o - l) else (l, h))
+    walk(eng, o, float(near), mid)
+    walk(eng, float(near), float(far), mid)
+    walk(eng, float(far), c, mid)
+    return eng.status in ("CLOSED", "HALTED")
+
+
 def run_day(g: pd.DataFrame, s: dict, dte: int, expiry, pct_before: float = 0.0, carry: dict | None = None) -> Engine | None:
     """One session. g = that day's minute bars (columns m, open, high, low, close, vix, date)."""
     em, xm = hhmm(s["entry_time"]), hhmm(s["exit_time"])
@@ -97,19 +114,7 @@ def run_day(g: pd.DataFrame, s: dict, dte: int, expiry, pct_before: float = 0.0,
     eng = (recovery.TwoSession if two else Engine)(s, synthetic_pricer(s, dte, vix_fn, day), day, expiry, pct_before=pct_before, carry=carry)
     o, h, l, c, m, d = (g[k].to_numpy() for k in ("open", "high", "low", "close", "m", "date"))
     for i in range(len(g)):
-        ts = pd.Timestamp(d[i])
-        if m[i] >= xm:
-            eng.on_price(ts, float(o[i]))                              # square-off at the open of the exit bar
-            break
-        mid = ts + pd.Timedelta(seconds=30)
-        if i == 0 or (two and m[i] in eng.boundaries):
-            eng.on_price(ts, float(o[i]))                              # entries and session square-offs fill at the bar's open
-        # open -> nearer extreme -> farther extreme -> close
-        near, far = ((h[i], l[i]) if abs(h[i] - o[i]) <= abs(o[i] - l[i]) else (l[i], h[i]))
-        walk(eng, float(o[i]), float(near), mid)
-        walk(eng, float(near), float(far), mid)
-        walk(eng, float(far), float(c[i]), mid)
-        if eng.status in ("CLOSED", "HALTED"):
+        if play_bar(eng, pd.Timestamp(d[i]), float(o[i]), float(h[i]), float(l[i]), float(c[i]), int(m[i]), xm, i == 0):
             break
     if eng.pos is not None and eng.carry_out is None:                    # data ended early: close at the last close
         eng.square_off(pd.Timestamp(d[-1]) + pd.Timedelta(minutes=1), float(c[-1]), "END")
@@ -153,8 +158,8 @@ def minute_frame(store=None) -> pd.DataFrame:
         raise ValueError("No BTC minute data on file. Press Download minute data on the Backtest tab, then run again.")
     df = df[["open", "high", "low", "close"]].copy()
     df.index = df.index + pd.Timedelta(hours=5, minutes=30)            # candles are stamped UTC: show IST
-    r = np.log(df["close"]).diff()
-    df["vix"] = (r.rolling(1440, min_periods=240).std() * np.sqrt(365 * 1440) * 100).bfill().clip(lower=5.0)
+    from .candle_exec import realised_vol                              # the live paper runner's candle mode reads the same figure
+    df["vix"] = realised_vol(df["close"])
     df = df.reset_index().rename(columns={"t": "date"})
     df["d"] = df["date"].dt.date
     df["m"] = df["date"].dt.hour * 60 + df["date"].dt.minute

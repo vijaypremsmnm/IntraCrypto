@@ -94,6 +94,10 @@ class Runner:
         self.name = self.s["underlying"]
         self.minutes, self.path, self.sleep = minutes, path or state_path(), sleep
         self.orders, self.broker = orders, broker
+        self.candle = self.s.get("execution_mode") == "candle"
+        self.cfeed = None                                       # the completed-candle source of candle mode (made in run())
+        if self.candle and orders == "testnet":
+            raise ValueError("Candle execution is for paper trading only: real orders must follow live quotes.")
         if orders == "testnet" and self.s["kind"] != "crypto":
             raise ValueError("Real orders are connected for BTC and ETH only.")
         self.con = con if con is not None else connect(testnet_db_path() if orders == "testnet" else None)
@@ -179,13 +183,22 @@ class Runner:
     def _day(self, now):
         return recovery.session_day(self.s, now) if self.s["recovery"] else now.date()
 
+    def _pricing(self, day):
+        """(pricer, atm_fn, on_roll) of a new engine. Tick mode: the live quotes. Candle mode: the backtest's own premium model, so both agree."""
+        f = self.feed
+        if not self.candle:
+            return f.pricer, getattr(f, "atm_fn", None), getattr(f, "switch_expiry", None)
+        from .backtest import synthetic_pricer
+        return synthetic_pricer(self.s, 0, self.cfeed.vix_fn, day), None, None
+
     def _engine(self, now, carry=None):
         f = self.feed
         today = self._day(now)
+        pricer, atm_fn, on_roll = self._pricing(today)
         sold = self._sold_today(today)
         if self.s["recovery"]:
             row = self.con.execute("SELECT 1 FROM recovery_days WHERE day = ? AND underlying = ?", (today.isoformat(), self.name)).fetchone()
-            eng = recovery.TwoSession(self.s, f.pricer, today, f.expiry, self._event, self._pct_before(today), atm_fn=getattr(f, "atm_fn", None),
+            eng = recovery.TwoSession(self.s, pricer, today, f.expiry, self._event, self._pct_before(today), atm_fn=atm_fn,
                                       used=0 if row else len(sold), taken=() if row else sold)
             self._stored = None
             eng.broker = self.broker
@@ -193,8 +206,8 @@ class Runner:
             self._day_realized(today)
             self.saved = len(eng.cycles)                         # restored cycles are already in the cycles table
             return eng
-        eng = Engine(self.s, f.pricer, now.date(), f.expiry, self._event, self._pct_before(now.date()), atm_fn=getattr(f, "atm_fn", None),
-                     carry=carry, on_roll=getattr(f, "switch_expiry", None),
+        eng = Engine(self.s, pricer, now.date(), f.expiry, self._event, self._pct_before(now.date()), atm_fn=atm_fn,
+                     carry=carry, on_roll=on_roll,
                      used=len(sold), taken=sold)
         if self.broker:
             eng.broker = self.broker
@@ -249,7 +262,7 @@ class Runner:
                 v = f.cache.get((t, pos["K"]))
                 live[t] = None if not v else dict(bid=v[0], ask=v[1])
         realized = e.cum if e else 0.0
-        return dict(orders=self.orders, pid=os.getpid(), underlying=self.name, run_id=self.run_id, started=self.started, heartbeat=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        return dict(orders=self.orders, execution="candle" if self.candle else "tick", pid=os.getpid(), underlying=self.name, run_id=self.run_id, started=self.started, heartbeat=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                     status=self.status, engine=e.status if e else None, error=self.error, alerts=self.alerts,
                     ends_at=(dt.datetime.fromtimestamp(self.ends, dt.timezone.utc).isoformat(timespec="seconds") if self.ends else None),
                     day=str(ts.date()) if ts is not None else None, expiry=getattr(f, "expiry", None), dte=getattr(f, "dte", None),
@@ -284,6 +297,17 @@ class Runner:
             return
         f = self.feed
         now = f.now()
+        if self.candle:
+            try:
+                if self.cfeed is None:
+                    from .candle_exec import CandleSource
+                    self.cfeed = CandleSource(self.name)
+                self.cfeed.start_at(now)
+                self.cfeed.refresh()                              # the volatility figure needs the last day's candles before the first price is asked for
+            except Exception as exc:
+                self.status, self.error = "ERROR", "Candle execution not started: no %s candles from Delta Exchange (%s). Try again." % (self.name, exc)
+                self._write()
+                return
         try:
             if self.orders == "testnet":
                 if self.broker is None:
@@ -324,6 +348,13 @@ class Runner:
                 if self.ends and time.time() >= self.ends:
                     self._finish(now, "FINISHED", "run duration ended")
                     return
+                if self.candle:
+                    if self._candle_cycle(now):
+                        return
+                    self.error = ""
+                    self._write(now)
+                    self.sleep(s["poll_sec"])
+                    continue
                 if self._day(now) != self.eng.day:
                     if s["carry"]:                                # round the clock: a new day, a fresh engine; an open straddle is carried over
                         self.eng = self._engine(now, self.eng.carry_out or self.eng.pos)
@@ -357,6 +388,39 @@ class Runner:
                 log.warning("poll failed: %s", self.error)
             self._write(now)
             self.sleep(s["poll_sec"] if s["recovery"] or now.hour * 60 + now.minute >= em - 1 else 5)
+
+    def _candle_cycle(self, now) -> bool:
+        """Candle mode: play every 1-minute candle that has completed since the last poll through the engine, with the backtest's play_bar.
+        True when the run is over."""
+        s = self.s
+        xm = hhmm(s["exit_time"])
+        for ts, o, h, l, c in self.cfeed.new_bars(now):
+            if self._day(ts) != self.eng.day:                     # this candle belongs to a new day
+                if s["carry"]:
+                    self.eng = self._engine(ts, self.eng.carry_out or self.eng.pos)
+                    self.saved, self.status, self.cfeed.first = 0, "RUNNING", True
+                elif s["recovery"]:
+                    self.saved, self.status, self.cfeed.first = 0, "RUNNING", True
+                    self.eng = self._engine(ts)
+                elif self.eng.pos is None:
+                    self._finish(now, "FINISHED", "a new day began: this run covered one session")
+                    return True
+            if self.eng.status in ("CLOSED", "HALTED"):
+                continue                                          # this day is done; wait for the next one
+            from .backtest import play_bar
+            minute = (ts.date() - self.eng.day).days * 1440 + ts.hour * 60 + ts.minute
+            play_bar(self.eng, ts, o, h, l, c, minute, xm, self.cfeed.first)
+            self.cfeed.first = False
+            self._save_cycles()
+            self._save_session()
+            self._save_open()
+            if self.eng.status == "HALTED" or (self.eng.status == "CLOSED" and not (s["carry"] or s["recovery"])):
+                self.status = self.eng.status
+                self._write(now)
+                return True
+            if self.eng.status == "CLOSED":
+                self.status = "CLOSED"                            # round the clock / recovery: wait for the next day
+        return False
 
     def _finish(self, now, status, why):
         spot = self.eng.last_spot or self.feed.spot

@@ -88,6 +88,7 @@ function recSettingsHtml() {
   return `<h4>Recovery after a first-session stop-loss</h4>
     <p class="cm-mute">The first session trades with its own stop-loss. Only if that stop-loss is hit, a second (recovery) session trades later the same day to earn the lost money back. Recovery is not guaranteed: it can also lose.</p>
     <div class="cm-fields">
+    <label>Live paper execution<select data-k="execution_mode">${opts([["tick", "Tick: every live quote, real option prices"], ["candle", "1-minute candle: played exactly like the backtest (paper only)"]], P.s.execution_mode || "tick")}</select></label>
     <label>Recovery session<select data-k="rec_enabled">${opts([["on", "ON"], ["off", "OFF"]], P.s.rec_enabled || "on")}</select></label>
     ${REC_TIMES.map(([k, l]) => `<label>${l}<input data-k="${k}" type="time" value="${esc(P.s[k] ?? D[k])}"></label>`).join("")}
     ${num_("rec_sl_pct", "First session stop-loss (% of capital)", 0.25)}
