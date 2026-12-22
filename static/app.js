@@ -88,7 +88,6 @@ function recSettingsHtml() {
   return `<h4>Recovery after a first-session stop-loss</h4>
     <p class="cm-mute">The first session trades with its own stop-loss. Only if that stop-loss is hit, a second (recovery) session trades later the same day to earn the lost money back. Recovery is not guaranteed: it can also lose.</p>
     <div class="cm-fields">
-    <label>Backtest option prices<select data-k="price_source">${opts([["market", "Real Delta option candles (matches live)"], ["model", "Black-Scholes model"]], P.s.price_source || "market")}</select></label>
     <label>Recovery session<select data-k="rec_enabled">${opts([["on", "ON"], ["off", "OFF"]], P.s.rec_enabled || "on")}</select></label>
     ${REC_TIMES.map(([k, l]) => `<label>${l}<input data-k="${k}" type="time" value="${esc(P.s[k] ?? D[k])}"></label>`).join("")}
     ${num_("rec_sl_pct", "First session stop-loss (% of capital)", 0.25)}

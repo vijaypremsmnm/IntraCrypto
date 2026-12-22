@@ -7,7 +7,6 @@ the open. Slippage is added to every fill.
 from __future__ import annotations
 
 import datetime as dt
-import math
 from typing import Callable
 
 import numpy as np
@@ -33,9 +32,6 @@ def synthetic_pricer(s: dict, dte: int, vix_fn: Callable, day=None):
         vol = max(vix_fn(ts) / 100.0 * s["iv_multiplier"], 0.05)
         mid = float(bs(spot, strike, T, vol, kind, 0.0))
         return max(mid - slip, 0.05), mid + slip
-    if s.get("price_source", "market") == "market":                     # real Delta option candles; the model above only fills gaps
-        from .optprices import MarketPricer
-        return MarketPricer(s, pricer)
     return pricer
 
 
@@ -98,8 +94,7 @@ def run_day(g: pd.DataFrame, s: dict, dte: int, expiry, pct_before: float = 0.0,
         return float(vix[i])
 
     two = bool(s.get("recovery"))
-    atm_fn = (lambda sp: int(math.floor(sp / 200 + 0.5) * 200)) if s.get("price_source", "market") == "market" else None     # live sells the nearest LISTED strike (BTC lists every 200)
-    eng = (recovery.TwoSession if two else Engine)(s, synthetic_pricer(s, dte, vix_fn, day), day, expiry, pct_before=pct_before, carry=carry, atm_fn=atm_fn)
+    eng = (recovery.TwoSession if two else Engine)(s, synthetic_pricer(s, dte, vix_fn, day), day, expiry, pct_before=pct_before, carry=carry)
     o, h, l, c, m, d = (g[k].to_numpy() for k in ("open", "high", "low", "close", "m", "date"))
     for i in range(len(g)):
         ts = pd.Timestamp(d[i])
@@ -195,7 +190,6 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
         raise ValueError("No trading sessions with data in that period. Minute data covers %s to %s." % (df["d"].min(), df["d"].max()))
     by_day = {d: g for d, g in df.groupby("d")}
     days, cycles, skipped, cum_run, carry = [], [], [], 0.0, None
-    quotes = [0, 0]                                                     # real-candle prices used / model prices used in their place
     for k, (d, expiry, dte) in enumerate(sess):
         if cancel and cancel():
             break
@@ -211,9 +205,6 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
             bars = pd.concat([eve[eve.m >= hhmm(s["entry_time"])], bars[bars.m <= hhmm(s["exit_time"])]])
         eng = run_day(bars, sd, dte, expiry, cum_run, carry)
         carry = eng.carry_out if eng is not None else None
-        if eng is not None and hasattr(eng.pricer, "market"):
-            quotes[0] += eng.pricer.market
-            quotes[1] += eng.pricer.fallbacks
         if eng is None:
             skipped.append(str(d))
             continue
@@ -242,6 +233,4 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
     total = metrics([d for d in days if d["cycles"]], cycles)
     return dict(recovery=recovery.report(days, total) if s["recovery"] else None, underlying="BTC", settings={k: v for k, v in s.items() if k != "costs"}, start=days[0]["day"] if days else None, end=days[-1]["day"] if days else None,
                 data_end=str(df["d"].max()), metrics=total, days=days, cycles=cycles, skipped=skipped,
-                note=("Premiums are the real Delta option candles (%d prices; %d came from the Black-Scholes model where a contract had no candle), plus slippage." % tuple(quotes))
-                if s.get("price_source", "market") == "market" else
-                "Premiums are Black-Scholes from BTC spot and the trailing 24-hour realised volatility x %.2f (no historical option prices are used): indicative, not exact." % s["iv_multiplier"])
+                note="Premiums are Black-Scholes from BTC spot and the trailing 24-hour realised volatility x %.2f (no historical option prices are used): indicative, not exact." % s["iv_multiplier"])

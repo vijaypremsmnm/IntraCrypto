@@ -16,7 +16,7 @@ def at(hhmm, day=DAY):
 
 def settings(**kw):
     return rec.window(cfg.settings(dict({"underlying": "BTC", "slippage_points": 0, "lots": 1000, "trigger_steps": 10, "step": 1000,
-                                         "rec_capital": 100000, "fee_pct": 0, "usd_inr": 100, "price_source": "model",
+                                         "rec_capital": 100000, "fee_pct": 0, "usd_inr": 100,
                                          "rec_sl_pct": 2, "rec_day_loss_pct": 0, "rec_target_pct": 0, "rec_s1_exit": "11:55", "rec_s2_start": "13:00"}, **kw)))
 
 
@@ -246,7 +246,7 @@ class LiveRestart(unittest.TestCase):
                 return at("03:00")
 
         con = paper.connect(":memory:")
-        raw = {"underlying": "BTC", "slippage_points": 0, "lots": 1000, "rec_capital": 100000, "fee_pct": 0, "usd_inr": 100, "price_source": "model",
+        raw = {"underlying": "BTC", "slippage_points": 0, "lots": 1000, "rec_capital": 100000, "fee_pct": 0, "usd_inr": 100,
                "rec_sl_pct": 2, "rec_day_loss_pct": 0}
 
         def runner():

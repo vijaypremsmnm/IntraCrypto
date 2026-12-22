@@ -18,8 +18,8 @@ LIMITS = {"step": (0, 0, 1000), "trigger_steps": (4, 1, 10), "max_cycles": (0, 0
 # day_loss_pct: stop-loss, close and stop for the day once the day's net P&L falls to minus this % of the capital used
 TEXT = {"entry_time": "00:00", "exit_time": "23:59", "roll_time": "17:15",
         "rec_s1_start": "00:00", "rec_ref": "05:30", "rec_s1_exit": "15:58", "rec_s2_start": "16:00", "rec_s2_exit": "17:15"}
-CHOICES = {"price_source": ("market", "model"), "rec_enabled": ("on", "off"), "repeat_strike": ("allow", "wait"), "at_max_cycles": ("close", "hold")}
-DEFAULTS = dict({k: v[0] for k, v in LIMITS.items()}, **TEXT, at_max_cycles="close", repeat_strike="allow", rec_enabled="on", price_source="market")
+CHOICES = {"rec_enabled": ("on", "off"), "repeat_strike": ("allow", "wait"), "at_max_cycles": ("close", "hold")}
+DEFAULTS = dict({k: v[0] for k, v in LIMITS.items()}, **TEXT, at_max_cycles="close", repeat_strike="allow", rec_enabled="on")
 
 
 def hhmm(s: str) -> int:
