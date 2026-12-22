@@ -153,6 +153,8 @@ class Engine:
 
     def _exit(self, ts, spot, reason, price_ts=None):
         p = self.pos
+        if price_ts is None and self.s.get("kind") == "crypto" and reason in ("EOD", "STOP LOSS") and self._minute(ts) % 1440 == hhmm(self.s.get("roll_time", "17:15")) and ts.second == 0:
+            price_ts = ts - dt.timedelta(seconds=1)              # a session ending exactly at the roll time closes the straddle in the expiry it was sold in
         if self.broker:
             p["closing"] = reason                                # once an exit starts it is finished, whatever the price does next
             fill = self._broker_call(ts, lambda: self.broker.close(self, ts))
