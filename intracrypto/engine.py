@@ -52,11 +52,44 @@ class Engine:
         self.cum = 0.0
         self.on_event = on_event
         self.last_spot = None
+        self.gate_open, self.lim_mult, self.lim_buf, self._net_ok = False, 1.0, 0.0, False      # "close" execution mode (see _stops)
         if carry:
             self.pos, self.status = carry, "ACTIVE"
             self.note(carry["t_in"], "STATE", "carried over from the previous day: %d straddle, opened %s" % (carry["K"], carry["t_in"]))
 
     # ---- helpers ----
+    LOSS_STOPS = ("STOP LOSS", "DAY LOSS LIMIT", "MAX DAY LOSS")
+
+    def open_gate(self):
+        """Close mode: a 1-minute candle has just closed, so the next price is the one the stop-loss and target are judged on."""
+        self.gate_open = True
+
+    def _stops(self, ts, spot):
+        """The exit reason from the stop-loss / target limits, or None. Tick mode: every price is judged. Close mode ("execution_mode" close):
+        the limits are judged once per candle close (open_gate), no sooner than close_hold_sec after the entry, and a loss must exceed its limit by
+        sl_buffer_pct of the capital; in between only the emergency stop (loss at emergency_mult x its limit) can fire, on any price."""
+        if self.s.get("execution_mode") != "close" or not self.pos:
+            return self._locked(ts, spot)
+        eligible = (ts - self.pos["t_in"]).total_seconds() >= (self.s.get("close_hold_sec") or 0)
+        if self.gate_open and eligible:
+            self.lim_buf, self._net_ok = float(self.s.get("sl_buffer_pct") or 0), False
+            try:
+                why = self._locked(ts, spot)
+            finally:
+                self.lim_buf = 0.0
+            if self._net_ok:                                   # judged; with no quote the next price is judged instead
+                self.gate_open = False
+            if why:
+                return why
+        elif self.gate_open:
+            self.gate_open = False                             # too soon after the entry: this candle close does not count
+        self.lim_mult = float(self.s.get("emergency_mult") or 2.0)
+        try:
+            why = self._locked(ts, spot)
+        finally:
+            self.lim_mult = 1.0
+        return why if why and why.startswith(self.LOSS_STOPS) else None
+
     def note(self, ts, kind, text):
         e = dict(ts=str(ts), kind=kind, text=text)
         self.events.append(e)
@@ -89,6 +122,7 @@ class Engine:
             ce, pe = self.pricer("CE", self.pos["K"], ts, spot), self.pricer("PE", self.pos["K"], ts, spot)
         except PriceUnavailable:
             return None
+        self._net_ok = True
         p, q = self.pos, self.s["qty"]
         return self.cum + q * self.s.get("fx", 1.0) * ((p["ce"] - ce[1]) + (p["pe"] - pe[1])) - p["charges_in"] - self._charges("BUY", ce[1]) - self._charges("BUY", pe[1])
 
@@ -109,7 +143,7 @@ class Engine:
             return "OVERALL LOCK %g%%" % tot_pct
         if day_pct > 0 and today >= day_pct:
             return "PROFIT LOCK %g%%" % day_pct
-        if loss_pct > 0 and today <= -loss_pct:
+        if loss_pct > 0 and today <= -(loss_pct * self.lim_mult + self.lim_buf):
             return "STOP LOSS %g%%" % loss_pct
         return None
 
@@ -246,7 +280,7 @@ class Engine:
                 self.note(ts, "ROLL", "expiring straddle closed; rolling into the %s expiry" % self.expiry)
                 self._enter(ts, spot)
             return
-        why = self._locked(ts, spot)
+        why = self._stops(ts, spot)
         if why:
             if self._exit(ts, spot, why):
                 self.status = "CLOSED"

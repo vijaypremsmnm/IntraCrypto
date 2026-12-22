@@ -27,6 +27,7 @@ let dlTimer = null;
 
 const FIELDS = [["entry_time", "Entry time (IST)", "text"], ["exit_time", "Square-off time (IST)", "text"], ["step", "Strike interval (0 = 100)", 5], ["trigger_steps", "Migrate after N strikes (higher = fewer cycles, lower = more)", 1], ["max_cycles", "Max cycles per day (0 = no limit)", 1],
   ["lots", "Lots per leg (contracts)", 1], ["lot_size", "Lot size (0 = usual / exchange; contract size)", 0.001], ["slippage_points", "Slippage per fill (points)", 0.1], ["iv_multiplier", "Backtest IV = volatility proxy x", 0.05],
+  ["sl_buffer_pct", "Candle-close mode: stop-loss buffer (% of capital beyond the limit)", 0.05], ["emergency_mult", "Candle-close mode: emergency stop at this x the stop-loss", 0.1], ["close_hold_sec", "Candle-close mode: first check this many seconds after entry", 5],
   ["risk_free_rate", "Risk-free rate", 0.005], ["poll_sec", "Live poll (seconds)", 1],
   ["roll_time", "Expiry roll time (IST)", "text"], ["usd_inr", "USD to INR rate", 0.5], ["fee_pct", "Option fee % of notional", 0.005], ["fee_cap_pct", "Fee cap % of premium", 0.1], ["gst_pct", "GST % on the fee", 1]];
 const LOCKS = [["dsLock", "lockOn", "lockPct", "Daily: stop at profit (lock it)", "Profit lock %", 0.05, 100, 1],
@@ -88,7 +89,7 @@ function recSettingsHtml() {
   return `<h4>Recovery after a first-session stop-loss</h4>
     <p class="cm-mute">The first session trades with its own stop-loss. Only if that stop-loss is hit, a second (recovery) session trades later the same day to earn the lost money back. Recovery is not guaranteed: it can also lose.</p>
     <div class="cm-fields">
-    <label>Live paper execution<select data-k="execution_mode">${opts([["tick", "Tick: every live quote, real option prices"], ["candle", "1-minute candle: played exactly like the backtest (paper only)"]], P.s.execution_mode || "tick")}</select></label>
+    <label>Live paper execution<select data-k="execution_mode">${opts([["tick", "Tick: every live quote, real option prices"], ["close", "Candle close: stop-loss / target judged once a minute, with a buffer (real or paper)"], ["candle", "1-minute candle: played exactly like the backtest (paper only)"]], P.s.execution_mode || "tick")}</select></label>
     <label>Recovery session<select data-k="rec_enabled">${opts([["on", "ON"], ["off", "OFF"]], P.s.rec_enabled || "on")}</select></label>
     ${REC_TIMES.map(([k, l]) => `<label>${l}<input data-k="${k}" type="time" value="${esc(P.s[k] ?? D[k])}"></label>`).join("")}
     ${num_("rec_sl_pct", "First session stop-loss (% of capital)", 0.25)}

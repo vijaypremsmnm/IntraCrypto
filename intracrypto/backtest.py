@@ -35,7 +35,7 @@ def synthetic_pricer(s: dict, dte: int, vix_fn: Callable, day=None):
     return pricer
 
 
-def walk(eng: Engine, a: float, b: float, ts: pd.Timestamp) -> None:
+def walk(eng: Engine, a: float, b: float, ts: pd.Timestamp, close_ts: pd.Timestamp | None = None) -> None:
     """Move the spot from a to b inside one minute. An engine with check_every (a fraction of spot) is also shown the prices in
     between, that far apart, so its loss limits act near their level (as the 2 second live poll does), not at the minute's extreme."""
     gap = abs(a) * getattr(eng, "check_every", 0.0)
@@ -45,10 +45,10 @@ def walk(eng: Engine, a: float, b: float, ts: pd.Timestamp) -> None:
         x = a + (b - a) * i / (n + 1)
         _move(eng, cur, x, ts)
         cur = x
-    _move(eng, cur, b, ts)
+    _move(eng, cur, b, ts, close_ts)
 
 
-def _move(eng: Engine, a: float, b: float, ts: pd.Timestamp) -> None:
+def _move(eng: Engine, a: float, b: float, ts: pd.Timestamp, close_ts: pd.Timestamp | None = None) -> None:
     """Move the spot from a to b inside one minute, stopping at every threshold on the way (a live feed would see these)."""
     cur = a
     for _ in range(500):
@@ -72,6 +72,10 @@ def _move(eng: Engine, a: float, b: float, ts: pd.Timestamp) -> None:
             cur = min(dn, cur)
         else:
             break
+    if close_ts is not None:                                   # close mode: the candle closes here, the one price its stop-loss and target are judged on
+        eng.open_gate()
+        eng.on_price(close_ts, b)
+        return
     eng.on_price(ts, b)
 
 
@@ -88,7 +92,8 @@ def play_bar(eng, ts: pd.Timestamp, o: float, h: float, l: float, c: float, minu
     near, far = ((h, l) if abs(h - o) <= abs(o - l) else (l, h))
     walk(eng, o, float(near), mid)
     walk(eng, float(near), float(far), mid)
-    walk(eng, float(far), c, mid)
+    close_mode = eng.s.get("execution_mode") == "close"
+    walk(eng, float(far), c, mid, ts + pd.Timedelta(seconds=59) if close_mode else None)
     return eng.status in ("CLOSED", "HALTED")
 
 

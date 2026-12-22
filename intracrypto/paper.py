@@ -95,6 +95,7 @@ class Runner:
         self.minutes, self.path, self.sleep = minutes, path or state_path(), sleep
         self.orders, self.broker = orders, broker
         self.candle = self.s.get("execution_mode") == "candle"
+        self._gate_mk = None                                    # close mode: the minute whose close was last judged
         self.cfeed = None                                       # the completed-candle source of candle mode (made in run())
         if self.candle and orders == "testnet":
             raise ValueError("Candle execution is for paper trading only: real orders must follow live quotes.")
@@ -262,7 +263,7 @@ class Runner:
                 v = f.cache.get((t, pos["K"]))
                 live[t] = None if not v else dict(bid=v[0], ask=v[1])
         realized = e.cum if e else 0.0
-        return dict(orders=self.orders, execution="candle" if self.candle else "tick", pid=os.getpid(), underlying=self.name, run_id=self.run_id, started=self.started, heartbeat=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        return dict(orders=self.orders, execution=self.s.get("execution_mode", "tick"), pid=os.getpid(), underlying=self.name, run_id=self.run_id, started=self.started, heartbeat=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                     status=self.status, engine=e.status if e else None, error=self.error, alerts=self.alerts,
                     ends_at=(dt.datetime.fromtimestamp(self.ends, dt.timezone.utc).isoformat(timespec="seconds") if self.ends else None),
                     day=str(ts.date()) if ts is not None else None, expiry=getattr(f, "expiry", None), dte=getattr(f, "dte", None),
@@ -368,6 +369,11 @@ class Runner:
                 spot = f.refresh(self.eng.pos["K"] if self.eng.pos else None)
                 if not self.eng.pos:
                     self.eng.expiry = f.expiry
+                if s.get("execution_mode") == "close":            # a new minute began: the candle just closed, so judge the stop-loss and target on this price
+                    mk = (now.date(), now.hour, now.minute)
+                    if mk != self._gate_mk:
+                        self._gate_mk = mk
+                        self.eng.open_gate()
                 self.eng.on_price(now, spot)
                 self._save_cycles()
                 self._save_session()

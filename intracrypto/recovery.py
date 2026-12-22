@@ -77,7 +77,7 @@ class FirstHalf(Engine):
         if self.sl_hit:
             return reason                       # already triggered: keep exiting even if the price has come back
         net, amount = (self._net_if_closed(ts, spot) if self.pos else None), self.sl_amount()
-        if net is not None and amount and net <= -amount:
+        if net is not None and amount and net <= -(amount * self.lim_mult + (self.allocated() or 0) * self.lim_buf / 100.0):
             self._latch(ts, spot, net)
             return reason
         return super()._locked(ts, spot)
@@ -110,7 +110,7 @@ class SecondHalf(Engine):
     def _locked(self, ts, spot):
         if self.budget is not None and self.pos:
             net = None if self.limit_hit else self._net_if_closed(ts, spot)
-            if self.limit_hit or (net is not None and net <= -self.budget):
+            if self.limit_hit or (net is not None and net <= -(self.budget * self.lim_mult + self.pos["capital"] * self.lim_buf / 100.0)):
                 self.limit_hit = True                        # keep exiting even if the price comes back
                 return "DAY LOSS LIMIT %g%%" % self.s["rec_day_loss_pct"]
         if self.target > 0 and self.pos:
@@ -292,6 +292,9 @@ class TwoSession:
             self._to(ts, RECOVERY_DONE)
             self.done = True
             self._to(ts, DAY_DONE)
+
+    def open_gate(self):
+        self.cur.open_gate()
 
     def square_off(self, ts, spot, reason="MANUAL"):
         """Emergency / end-of-run close: whatever is open is bought back and no further session starts today."""
