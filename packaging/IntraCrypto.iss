@@ -2,7 +2,7 @@
 [Setup]
 AppId={{6E0B5E0A-9C0B-4B5E-9A53-1C2F7C6D8A41}
 AppName=IntraCrypto
-AppVersion=1.1.0
+AppVersion=1.2.0
 DefaultDirName={localappdata}\Programs\IntraCrypto
 DefaultGroupName=IntraCrypto
 DisableProgramGroupPage=yes
