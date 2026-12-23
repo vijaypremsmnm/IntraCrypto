@@ -1,4 +1,4 @@
-"""First-half stop-loss recovery for BTC (paper and backtest only, like the rest of this package).
+"""First-half stop-loss recovery for BTC / ETH (paper and backtest only, like the rest of this package).
 
 Two sessions a day in that day's expiry, both run by the unchanged strategy Engine:
   session 1  rec_s1_start to rec_s1_exit, stopped when its net P&L (realized + open, after charges) loses rec_sl_pct of the
@@ -140,7 +140,9 @@ class SecondHalf(Engine):
 
 
 class TwoSession:
-    check_every = 0.0004          # the backtest tests the loss limits every 0.04% of spot (about 20 points on BTC)
+    @property
+    def check_every(self):        # the backtest tests the loss limits every intrabar_pct % of spot inside a minute (0 = only at the bar's key prices)
+        return (self.s.get("intrabar_pct") or 0) / 100.0
 
     def __init__(self, s: dict, pricer, day, expiry, on_event=None, pct_before: float = 0.0, atm_fn=None, used: int = 0, taken=(), **_):
         self.s, self.pricer, self.day, self.on_event, self.atm_fn = s, pricer, day, on_event, atm_fn
@@ -225,7 +227,7 @@ class TwoSession:
         for c in self.cur.cycles[sum(1 for x in self.cycles if x["session"] == n):]:
             total = (self.cycles[-1]["cum"] if self.cycles else 0.0) + c["net"]
             seq = len(self.cycles) + 1
-            oid = "PAPER-%s-%s-%d" % ("BTC", self.day, seq)
+            oid = "PAPER-%s-%s-%d" % (self.s.get("underlying"), self.day, seq)
             self.cycles.append(dict(c, session=n, seq=seq, cum=round(total, 2), order_ids="%s-CE %s-PE" % (oid, oid)))
 
     def day_limit(self):

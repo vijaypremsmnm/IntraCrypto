@@ -1,4 +1,4 @@
-"""BTC 1-minute candles from Delta Exchange India's public API, cached in data/candles.db."""
+"""BTC / ETH 1-minute candles from Delta Exchange India's public API, cached in data/candles.db."""
 from __future__ import annotations
 
 import os
@@ -11,12 +11,12 @@ import pandas as pd
 import requests
 
 from .paths import data_dir
+from .underlyings import NAMES, spec
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS candles (
     symbol TEXT NOT NULL, res TEXT NOT NULL, ts INTEGER NOT NULL,
     open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL,
     PRIMARY KEY (symbol, res, ts));"""
-SYMBOL = "BTCUSD"
 BASE = "https://api.india.delta.exchange"
 UA = "intracrypto/1.0"
 CHUNK = 1500                                   # candles per request (Delta caps one answer at about 4000)
@@ -137,8 +137,12 @@ class CandleStore:
         return df
 
 
-def download(progress: Callable | None = None, days: int = 365) -> str:
-    """Fetch / extend the last `days` days of BTC candles (no login)."""
+def symbol(name: str) -> str:
+    return spec(name)["spot_symbol"]
+
+
+def download(name: str = "BTC", progress: Callable | None = None, days: int = 365) -> str:
+    """Fetch / extend the last `days` days of this coin's candles (no login)."""
     store, end = CandleStore(), int(time.time())
-    store.ensure(SYMBOL, "1m", end - days * 86400, end, progress)
-    return "BTC: %d one-minute candles on file" % store.span(SYMBOL, "1m")[2]
+    store.ensure(symbol(name), "1m", end - days * 86400, end, progress)
+    return "%s: %d one-minute candles on file" % (name, store.span(symbol(name), "1m")[2])

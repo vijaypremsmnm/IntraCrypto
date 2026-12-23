@@ -1,4 +1,4 @@
-"""Candle execution mode for the live paper runner (BTC): the paper book follows the 1-minute backtest's methodology.
+"""Candle execution mode for the live paper runner (BTC / ETH): the paper book follows the 1-minute backtest's methodology.
 
 Tick mode (the default) feeds the engine every live quote. Candle mode instead waits for each 1-minute spot candle to COMPLETE, then plays it
 through the engine with backtest.play_bar, the very function the backtest uses: the same open -> nearer extreme -> farther extreme -> close
@@ -31,7 +31,7 @@ class CandleSource:
     """Completed 1-minute spot candles of the coin from Delta's public API, each handed out once. Times are IST wall clock (bar start)."""
 
     def __init__(self, name: str = "BTC", feed=None, clock=None):
-        self.symbol, self.feed, self._clock = candles.SYMBOL, feed or candles.DeltaFeed(), clock
+        self.symbol, self.feed, self._clock = candles.symbol(name), feed or candles.DeltaFeed(), clock
         self.frame = pd.DataFrame(columns=["open", "high", "low", "close", "vix"])
         self.last = None                 # start of the last candle handed out (IST)
         self.first = True                # the next candle is the first of the run

@@ -3,9 +3,12 @@ import { $, api, esc } from "./kit.js";
 import { bfMorph } from "./morph.js";
 
 const KEY = "intracrypto.prefs";
-const P = Object.assign({ tab: "live", btEntry: "", btExit: "", lockOn: false, lockPct: 1, tLockOn: false, tLockPct: 20, slOn: false, slPct: 1, minutes: 0, start: "", end: "", s: {} }, (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } })());
-if (P.s.rec_target_pct > 0 && P.s.rec_target_pct < 100) P.s.rec_target_pct = 100;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); } catch (e) { /* not persisted */ } };
+const P = Object.assign({ tab: "live", both: false, underlying: "BTC", btEntry: {}, btExit: {}, lockOn: false, lockPct: 1, tLockOn: false, tLockPct: 20, slOn: false, slPct: 1, minutes: 0, start: "", end: "", s: {} }, (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } })());
+if (!P.all) { P.all = { BTC: P.s || {} }; P.s = P.all[P.underlying] || {}; }      // older saved settings belonged to BTC
+if (typeof P.btEntry === "string") P.btEntry = P.btEntry ? { BTC: P.btEntry } : {};
+if (typeof P.btExit === "string") P.btExit = P.btExit ? { BTC: P.btExit } : {};
+Object.values(P.all).concat(P.s).forEach((o) => { if (o.rec_target_pct > 0 && o.rec_target_pct < 100) o.rec_target_pct = 100; });
+const save = () => { P.all[P.underlying] = P.s; try { localStorage.setItem(KEY, JSON.stringify(P)); } catch (e) { /* not persisted */ } };
 let CFG = null, built = false, visible = false, timer = null, btTimer = null, lastLive = "", paperDoc = null, bt = null, cycleDay = "";
 
 const num = (v, d = 2) => (v == null || isNaN(v) ? "—" : Number(v).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -15,30 +18,44 @@ const cl = (v) => (v > 0 ? "cm-up" : v < 0 ? "cm-dn" : "");
 const hm = (s) => String(s || "").replace("T", " ").slice(11, 19);
 function shell() {
   $("dsPanel").innerHTML = `<div class="cm-wrap">
-    <div class="cm-note"><b>Paper trading, except when testnet orders are switched on in the Settings tab.</b> Paper runs read Delta Exchange India's public BTC option prices (no login) and simulate the fills. No real-money order is ever sent. Backtest premiums are rebuilt from the BTC price and its trailing 24-hour volatility, so backtest results are indicative.</div>
+    <div class="cm-note"><b>Paper trading, except when testnet orders are switched on in the Settings tab.</b> Paper runs read Delta Exchange India's public BTC and ETH option prices (no login) and simulate the fills. No real-money order is ever sent. Backtest premiums are rebuilt from the coin's price and its trailing 24-hour volatility, so backtest results are indicative.</div>
     <div class="cm-tabs" role="tablist">${[["live", "Live paper"], ["bt", "Backtest"], ["set", "Settings"]].map(([k, l]) => `<button role="tab" data-tab="${k}" class="${P.tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div id="dsLive" class="cm-tab"></div><div id="dsBt" class="cm-tab"></div><div id="dsSet" class="cm-tab"></div></div>`;
   $("dsPanel").querySelector(".cm-tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) tab(b.dataset.tab); });
   buildLive(); buildBt(); buildSet();
 }
-const settings = () => ({ ...P.s, profit_lock_pct: P.lockOn ? P.lockPct : 0, total_lock_pct: P.tLockOn ? P.tLockPct : 0, day_loss_pct: P.slOn ? P.slPct : 0 });
+const COINS = ["BTC", "ETH"];
+const coinSettings = (u) => (u === P.underlying ? P.s : (P.all[u] = P.all[u] || {}));
+const settingsFor = (u) => ({ ...coinSettings(u), underlying: u, profit_lock_pct: P.lockOn ? P.lockPct : 0, total_lock_pct: P.tLockOn ? P.tLockPct : 0, day_loss_pct: P.slOn ? P.slPct : 0 });
+const settings = () => settingsFor(P.underlying);
+const both = () => P.both;                                      // run BTC and ETH together
+const liveNames = () => (both() ? COINS : [P.underlying]);
+const bothBox = (id) => `<label title="Run BTC and ETH at the same time, each with its own settings"><input id="${id}" type="checkbox" ${P.both ? "checked" : ""}> Run BTC + ETH together</label>`;
 const opts = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+const underSel = (id) => `<label>Coin <select id="${id}">${opts(CFG.underlyings.map((u) => [u.name, u.label]), P.underlying)}</select></label>`;
+function switchUnder(u) {                       // each coin keeps its own settings (an ETH lot size must not leak into BTC)
+  P.all[P.underlying] = P.s;
+  P.underlying = u; P.s = P.all[u] || {}; P.all[u] = P.s;
+  save();
+}
 let dlTimer = null;
 
-const FIELDS = [["entry_time", "Entry time (IST)", "text"], ["exit_time", "Square-off time (IST)", "text"], ["step", "Strike interval (0 = 100)", 5], ["trigger_steps", "Migrate after N strikes (higher = fewer cycles, lower = more)", 1], ["max_cycles", "Max cycles per day (0 = no limit)", 1],
+const FIELDS = [["entry_time", "Entry time (IST)", "text"], ["exit_time", "Square-off time (IST)", "text"], ["step", "Strike interval (0 = usual for this coin)", 5], ["trigger_steps", "Migrate after N strikes (higher = fewer cycles, lower = more)", 1], ["max_cycles", "Max cycles per day (0 = no limit)", 1],
   ["lots", "Lots per leg (contracts)", 1], ["lot_size", "Lot size (0 = usual / exchange; contract size)", 0.001], ["slippage_points", "Slippage per fill (points)", 0.1], ["iv_multiplier", "Backtest IV = volatility proxy x", 0.05],
   ["sl_buffer_pct", "Candle-close mode: stop-loss buffer (% of capital beyond the limit)", 0.05], ["emergency_mult", "Candle-close mode: emergency stop at this x the stop-loss", 0.1], ["close_hold_sec", "Candle-close mode: first check this many seconds after entry", 5],
+  ["intrabar_pct", "Backtest only: test stop-loss and profit locks every this % of spot inside a minute (0 = only at the minute's key prices)", 0.01], ["roll_premium_pct", "Migrate after a move of this % of the straddle premium (0 = off, use N strikes above)", 5],
   ["risk_free_rate", "Risk-free rate", 0.005], ["poll_sec", "Live poll (seconds)", 1],
   ["roll_time", "Expiry roll time (IST)", "text"], ["usd_inr", "USD to INR rate", 0.5], ["fee_pct", "Option fee % of notional", 0.005], ["fee_cap_pct", "Fee cap % of premium", 0.1], ["gst_pct", "GST % on the fee", 1]];
 const LOCKS = [["dsLock", "lockOn", "lockPct", "Daily: stop at profit (lock it)", "Profit lock %", 0.05, 100, 1],
   ["dsTLock", "tLockOn", "tLockPct", "Overall: stop at cumulative profit (lock it)", "Cumulative profit %", 0.5, 10000, 20],
   ["dsSL", "slOn", "slPct", "Daily stop loss", "Stop loss %", 0.05, 100, 1]];
-const btSettings = () => {          // the backtest's own entry and square-off times (blank = the Settings tab value)
-  const o = settings();
-  if (P.btEntry) o.entry_time = P.btEntry;
-  if (P.btExit) o.exit_time = P.btExit;
+const btSettingsFor = (u) => {      // the backtest's own entry and square-off times (blank = the Settings tab value); live paper never reads them
+  const o = settingsFor(u), e = (P.btEntry || {})[u], x = (P.btExit || {})[u];
+  if (e) o.entry_time = e;
+  if (x) o.exit_time = x;
   return o;
 };
+const btSettings = () => btSettingsFor(P.underlying);
 const lockCtl = () => LOCKS.map(([cls, on, pc, label, pl, step, max]) => `<span class="cm-lock"><label><input type="checkbox" class="${cls}On" ${P[on] ? "checked" : ""}> ${label}</label> <label>${pl} <input type="number" class="${cls}Pct" min="0.05" max="${max}" step="${step}" value="${P[pc]}" style="width:80px" ${P[on] ? "" : "disabled"}></label></span>`).join("");
 function wireLock(root) {
   LOCKS.forEach(([cls, on, pc, , , , max, dflt]) => {
@@ -62,18 +79,19 @@ function tab(k) {
 
 /* ------------------------------------------------------------- first-half stop-loss recovery (BTC / ETH) */
 const REC_TIMES = [["rec_s1_start", "First session starts (IST)"], ["rec_ref", "Reference time (IST): only shown, no trade happens"], ["rec_s1_exit", "First session closes (IST)"], ["rec_s2_start", "Recovery session starts (IST)"], ["rec_s2_exit", "Recovery session closes (IST)"]];
-const recOn = () => (P.s.rec_enabled || "on") === "on";
-const recVal = (k) => P.s[k] ?? CFG.defaults[k];
-function recPlan() {
-  const v = recVal, t = Number(v("rec_target_pct")), extra = Number(v("rec_extra_lots_pct")), day = Number(v("rec_day_loss_pct"));
-  return `The first session runs ${v("rec_s1_start")}${v("rec_s1_start") > v("rec_s1_exit") ? " (the evening before)" : ""} to ${v("rec_s1_exit")} IST with a ${v("rec_sl_pct")}% stop-loss. Only if that is hit, a recovery session runs ${v("rec_s2_start")} to ${v("rec_s2_exit")}${extra > 0 ? ` with ${extra}% more lots` : ""}${t > 0 ? `, and stops once ${t > 100 ? t + "% of " : ""}the loss is earned back` : ""}${day > 0 ? `. The whole day may lose at most ${day}%` : ""}`;
+const recOn = (u) => (coinSettings(u).rec_enabled || "on") === "on";
+const recVal = (u, k) => coinSettings(u)[k] ?? CFG.defaults_by[u][k];
+function recPlan(u) {
+  const v = (k) => recVal(u, k), t = Number(v("rec_target_pct")), extra = Number(v("rec_extra_lots_pct")), day = Number(v("rec_day_loss_pct"));
+  return `${u}: the first session runs ${v("rec_s1_start")}${v("rec_s1_start") > v("rec_s1_exit") ? " (the evening before)" : ""} to ${v("rec_s1_exit")} IST with a ${v("rec_sl_pct")}% stop-loss. Only if that is hit, a recovery session runs ${v("rec_s2_start")} to ${v("rec_s2_exit")}${extra > 0 ? ` with ${extra}% more lots` : ""}${t > 0 ? `, and stops once ${t > 100 ? t + "% of " : ""}the loss is earned back` : ""}${day > 0 ? `. The whole day may lose at most ${day}%` : ""}`;
 }
 
 function recProblem() {                      // the same order rules the server enforces, shown as soon as a time is changed
-  if (!recOn()) return "";
-  const [a, ref, b, c, d] = REC_TIMES.map(([k]) => recVal(k)), roll = recVal("roll_time");
+  const u = P.underlying;
+  if (!recOn(u)) return "";
+  const [a, ref, b, c, d] = REC_TIMES.map(([k]) => recVal(u, k)), roll = recVal(u, "roll_time");
   if ([a, ref, b, c, d].some((t) => !/^\d\d:\d\d$/.test(t))) return "Times must look like 09:30.";
-  const day = Number(recVal("rec_day_loss_pct")), sl = Number(recVal("rec_sl_pct"));
+  const day = Number(recVal(u, "rec_day_loss_pct")), sl = Number(recVal(u, "rec_sl_pct"));
   if (day > 0 && day <= sl) return `The maximum loss for the whole day must be more than the first session's ${sl}% stop-loss (or 0), otherwise recovery can never trade.`;
   if (a === b || (a > b && a < "17:30")) return "The first session must start before its square-off, or the evening before (17:30 or later).";
   if (a < b ? ref < a || ref > b : ref < a && ref > b) return "The rollover reference time must be inside the first session.";
@@ -83,10 +101,10 @@ function recProblem() {                      // the same order rules the server 
 }
 
 function recSettingsHtml() {
-  const D = CFG.defaults;
+  const D = CFG.defaults_by[P.underlying];
   const val = (k) => Number(P.s[k] ?? D[k]);
   const num_ = (k, label, step) => `<label>${label}<input data-k="${k}" type="number" min="0" step="${step}" value="${esc(P.s[k] ?? "")}" placeholder="${esc(D[k])}"></label>`;
-  return `<h4>Recovery after a first-session stop-loss</h4>
+  return `<h4>Recovery after a first-session stop-loss (${esc(P.underlying)})</h4>
     <p class="cm-mute">The first session trades with its own stop-loss. Only if that stop-loss is hit, a second (recovery) session trades later the same day to earn the lost money back. Recovery is not guaranteed: it can also lose.</p>
     <div class="cm-fields">
     <label>Live paper execution<select data-k="execution_mode">${opts([["tick", "Tick: every live quote, real option prices"], ["close", "Candle close: stop-loss / target judged once a minute, with a buffer (real or paper)"], ["candle", "1-minute candle: played exactly like the backtest (paper only)"]], P.s.execution_mode || "tick")}</select></label>
@@ -133,7 +151,8 @@ function recLive(r, name) {
 }
 
 function recBacktest(R) {
-  return (R.recovery ? [["BTC", R.recovery, R.days.filter((d) => d.recovery)]] : []).map(([n, p, days]) => {
+  const list = R.recovery ? [[R.underlying, R.recovery, R.days.filter((d) => d.recovery)]] : Object.entries(R.recovery_by || {}).map(([n, v]) => [n, v.report, v.days]);
+  return list.map(([n, p, days]) => {
     const act = days.filter((d) => d.recovery.activated);
     return `<h4>First-half stop-loss recovery (${esc(n)})</h4><div class="cm-kpis">${kpi("Trading days", p.days)}${kpi("First-half stop-losses", p.sl_events)}${kpi("Recovery sessions", p.activated)}
       ${kpi("Recovered days", p.recovered, "cm-up")}${kpi("Partly recovered", p.partial, "cm-warn")}${kpi("Unrecovered days", p.unrecovered, "cm-dn")}${kpi("Recovery success", num(p.success_pct, 1) + "%")}
@@ -154,7 +173,7 @@ const ticks = {}, socks = {};
 let tickDraw = 0;
 
 function legSymbols(st) {
-  if (!st || !st.position || !st.active_strike || !st.expiry) return null;
+  if (!st || !st.position || !st.active_strike || !st.expiry || !COINS.includes(st.underlying)) return null;
   const [y, m, d] = String(st.expiry).split("-");
   return ["C", "P"].map((k) => `${k}-${st.underlying}-${st.active_strike}-${d}${m}${y.slice(2)}`);
 }
@@ -162,7 +181,7 @@ function legSymbols(st) {
 function syncSockets() {
   const want = { paper: new Set(), testnet: new Set() };
   if (visible && P.tab === "live" && paperDoc) {
-    if (paperDoc.running) (legSymbols(paperDoc.state) || []).forEach((x) => want[paperDoc.state.orders === "testnet" ? "testnet" : "paper"].add(x));
+    liveNames().forEach((n) => { const doc = paperDoc[n]; if (doc && doc.running) (legSymbols(doc.state) || []).forEach((x) => want[doc.state.orders === "testnet" ? "testnet" : "paper"].add(x)); });
   }
   Object.entries(want).forEach(([book, set]) => {
     const symbols = [...set].sort(), key = symbols.join(), have = socks[book];
@@ -202,46 +221,50 @@ function withTicks(doc) {
 
 /* ------------------------------------------------------------- live paper */
 function updHelp() {
-  const D = CFG.defaults, el = $("dsHelp"), hint = $("dsRunHint");
-  const rec = recOn();
+  const D = CFG.defaults_by[P.underlying], el = $("dsHelp"), hint = $("dsRunHint");
+  const rec = liveNames().some(recOn);
   ["dsLEntry", "dsLExit"].forEach((id) => { if ($(id)) $(id).disabled = rec; });
   if (hint) hint.textContent = "(0 = keep running, day after day, until you press Stop)";
   if (el) el.textContent = rec
-    ? `Recovery is ON (change it on the Settings tab). ${recPlan()}. A run started with "Run for" 0 repeats every day until you press Stop, and a restart carries on from the saved state. Stop does not square off; Emergency square-off closes the straddle and ends the day.`
-    : `BTC trades round the clock by default (${D.entry_time} to ${D.exit_time} IST), so Start works at any hour: it sells the straddle at the next price. At ${D.roll_time} IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Stop ends the run without squaring off; use Emergency square-off to close first.`;
+    ? `Recovery is ON (change it on the Settings tab). ${liveNames().filter(recOn).map(recPlan).join(". ")}. A run started with "Run for" 0 repeats every day until you press Stop, and a restart carries on from the saved state. Stop does not square off; Emergency square-off closes the straddle and ends the day.`
+    : `${both() ? "BTC and ETH trade" : P.underlying + " trades"} round the clock by default (${D.entry_time} to ${D.exit_time} IST), so Start works at any hour: it sells the straddle at the next price. At ${D.roll_time} IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Stop ends the run without squaring off; use Emergency square-off to close first.`;
 }
 
 function buildLive() {
   $("dsLive").innerHTML = `
-    <div class="cm-bar"><label>Entry time (IST)<input id="dsLEntry" type="time" value="${esc(P.s.entry_time || CFG.defaults.entry_time)}"></label><label>Square-off time (IST)<input id="dsLExit" type="time" value="${esc(P.s.exit_time || CFG.defaults.exit_time)}"></label><label>Run for <input id="dsMin" type="number" min="0" step="30" value="${P.minutes}" style="width:90px"> minutes <span class="cm-mute" id="dsRunHint"></span></label>${lockCtl()}
+    <div class="cm-bar">${underSel("dsUnder")}${bothBox("dsBothL")}<label>Entry time (IST)<input id="dsLEntry" type="time" value="${esc(P.s.entry_time || CFG.defaults_by[P.underlying].entry_time)}"></label><label>Square-off time (IST)<input id="dsLExit" type="time" value="${esc(P.s.exit_time || CFG.defaults_by[P.underlying].exit_time)}"></label><span id="dsChips" class="cm-mute"></span><label>Run for <input id="dsMin" type="number" min="0" step="30" value="${P.minutes}" style="width:90px"> minutes <span class="cm-mute" id="dsRunHint"></span></label>${lockCtl()}
       <button id="dsStart" class="cm-btn">Start</button><button id="dsRestart" class="cm-btn">Restart</button><button id="dsStop" class="cm-btn ghost">Stop</button>
       <button id="dsEmerg" class="cm-btn" style="background:var(--sell);border-color:var(--sell)">Emergency square-off</button>
+      <button id="dsClear" class="cm-btn ghost">Clear</button>
       <a class="cm-btn ghost" href="/api/paper/cycles?format=csv">Cycles CSV</a><span id="dsMsg" class="cm-mute"></span></div>
     <p class="cm-mute" id="dsHelp"></p>
     <div id="dsLiveOut"></div>`;
   wireLock($("dsLive") || document);
   updHelp();
-  const setTime = (key) => (e) => {                // same value as the Settings tab
-    const v = e.target.value;
-    if (v && v !== CFG.defaults[key]) P.s[key] = v; else delete P.s[key];
+  const setTime = (key) => (e) => {                // same value as the Settings tab; in "both" mode it goes to both coins
+    for (const u of liveNames()) { const o = coinSettings(u), v = e.target.value; if (v && v !== CFG.defaults_by[u][key]) o[key] = v; else delete o[key]; }
     save(); buildSet(); updHelp();
   };
   $("dsLEntry").onchange = setTime("entry_time"); $("dsLExit").onchange = setTime("exit_time");
+  if ($("dsBothL")) $("dsBothL").onchange = (e) => { P.both = e.target.checked; save(); lastLive = ""; buildLive(); buildBt(); pollLive(); };
   $("dsMin").onchange = (e) => { P.minutes = Number(e.target.value) || 0; save(); };
+  $("dsUnder").onchange = (e) => { switchUnder(e.target.value); lastLive = ""; $("dsLiveOut").innerHTML = ""; buildSet(); buildBt(); updHelp(); pollLive(); };
   const go = (action) => async () => {
     $("dsMsg").textContent = "…";
-    const r = await api("/api/paper", { action, minutes: P.minutes, settings: settings() });
-    $("dsMsg").textContent = r.ok ? (r.warning || (action === "stop" ? "Stopped" : action === "emergency" ? "Square-off requested" : "Started")) : r.error;
+    const rs_ = await Promise.all(liveNames().map(async (u) => [u, await api("/api/paper", { action, underlying: u, minutes: P.minutes, settings: settingsFor(u) })]));
+    $("dsMsg").textContent = rs_.map(([u, r]) => (rs_.length > 1 ? u + ": " : "") + (r.ok ? (r.warning || (action === "stop" ? "Stopped" : action === "emergency" ? "Square-off requested" : action === "clear" ? "Cleared" : "Started")) : r.error)).join(" · ");
     setTimeout(pollLive, 2500);
   };
   $("dsStart").onclick = go("start"); $("dsRestart").onclick = go("restart"); $("dsStop").onclick = go("stop");
+  $("dsClear").onclick = () => { if (confirm("Clear ALL IntraCrypto paper trading for " + liveNames().join(" + ") + " (cycles, logs, recovery sessions, saved state)? This cannot be undone. Stop the run first.")) go("clear")().then(() => { lastLive = ""; $("dsLiveOut").innerHTML = ""; paperDoc = {}; pollLive(); }); };
   $("dsEmerg").onclick = () => { if (confirm("Square off the open straddle now and end the run?")) go("emergency")(); };
 }
 
 async function pollLive() {
   clearTimeout(timer);
-  const r = await api("/api/paper");
-  if (r.ok) { paperDoc = r; renderLive(); }
+  const docs = {};
+  for (const u of liveNames()) { const r = await api("/api/paper?underlying=" + u); if (r.ok) docs[u] = r; }
+  if (Object.keys(docs).length) { paperDoc = docs; renderLive(); }
   syncSockets();
   if (visible && P.tab === "live") timer = setTimeout(pollLive, 3000);
 }
@@ -249,7 +272,10 @@ async function pollLive() {
 const kpi = (l, v, c = "") => `<div><small>${l}</small><b class="${c}">${v}</b></div>`;
 
 function renderLive() {
-  const html = liveOne(withTicks(paperDoc), "BTC");
+  const names = liveNames(), first = paperDoc[names[0]] || {};
+  const ra = first.running_all || {}, on = Object.entries(ra).filter(([, v]) => v).map(([k]) => k);
+  const chips = $("dsChips"); if (chips) chips.textContent = on.length ? "Running now: " + on.join(", ") : "";
+  const html = names.map((n) => liveOne(withTicks(paperDoc[n]), n)).join("");
   if (html !== lastLive) { lastLive = html; bfMorph($("dsLiveOut"), html); }
 }
 
@@ -280,25 +306,28 @@ function liveOne(doc, n) {
 /* ------------------------------------------------------------- backtest */
 function buildBt() {
   $("dsBt").innerHTML = `
-    <div class="cm-bar"><label>From <input id="dsFrom" type="date" value="${esc(P.start)}"></label><label>To <input id="dsTo" type="date" value="${esc(P.end)}"></label><label>Entry time (backtest only)<input id="dsBtEntry" type="time" value="${esc(P.btEntry)}" title="Blank = the entry time on the Settings tab. Live paper always uses the Settings tab."></label><label>Square-off time (backtest only)<input id="dsBtExit" type="time" value="${esc(P.btExit)}" title="Blank = the square-off time on the Settings tab. Live paper always uses the Settings tab."></label>${lockCtl()}
+    <div class="cm-bar">${underSel("dsBtUnder")}${bothBox("dsBothB")}<label>From <input id="dsFrom" type="date" value="${esc(P.start)}"></label><label>To <input id="dsTo" type="date" value="${esc(P.end)}"></label><label>Entry time (backtest only)<input id="dsBtEntry" type="time" value="${esc((P.btEntry || {})[P.underlying] || "")}" title="Blank = the entry time on the Settings tab. Live paper always uses the Settings tab."></label><label>Square-off time (backtest only)<input id="dsBtExit" type="time" value="${esc((P.btExit || {})[P.underlying] || "")}" title="Blank = the square-off time on the Settings tab. Live paper always uses the Settings tab."></label>${lockCtl()}
       <button id="dsBtGo" class="cm-btn">Run backtest</button><button id="dsBtStop" class="cm-btn ghost" hidden>Stop</button><button id="dsDl" class="cm-btn ghost">Download minute data</button><span id="dsBtMsg" class="cm-mute"></span></div>
     <p class="cm-mute" id="dsCover"></p>
     <div id="dsBtOut"></div>`;
   coverText();
   wireLock($("dsBt") || document);
-  if (recOn()) ["dsBtEntry", "dsBtExit"].forEach((id) => { $(id).disabled = true; $(id).title = "Set by the recovery sessions on the Settings tab."; });
+  if (liveNames().some(recOn)) ["dsBtEntry", "dsBtExit"].forEach((id) => { $(id).disabled = true; $(id).title = "Set by the recovery sessions on the Settings tab."; });
+  $("dsBtUnder").onchange = (e) => { switchUnder(e.target.value); lastLive = ""; buildBt(); buildSet(); updHelp(); const u = $("dsUnder"); if (u) u.value = P.underlying; };
+  if ($("dsBothB")) $("dsBothB").onchange = (e) => { P.both = e.target.checked; save(); lastLive = ""; buildBt(); buildLive(); pollLive(); };
   const dl = $("dsDl");
   if (dl) dl.onclick = async () => {
-    const r = await api("/api/data/download", {});
+    const r = await api("/api/data/download", { underlying: both() ? "BOTH" : P.underlying });
     if (!r.ok) { $("dsBtMsg").textContent = r.error; return; }
     pollDl();
   };
-  const btTime = (key) => (e) => { P[key] = e.target.value; save(); coverText(); };
+  const btTime = (key) => (e) => { P[key] = P[key] || {}; for (const u of liveNames()) { if (e.target.value) P[key][u] = e.target.value; else delete P[key][u]; } save(); coverText(); };
   $("dsBtEntry").onchange = btTime("btEntry"); $("dsBtExit").onchange = btTime("btExit");
   $("dsFrom").onchange = (e) => { P.start = e.target.value; save(); };
   $("dsTo").onchange = (e) => { P.end = e.target.value; save(); };
   $("dsBtGo").onclick = async () => {
-    const r = await api("/api/backtest", { start: P.start, end: P.end, settings: btSettings() });
+    const body = both() ? { underlying: "BOTH", settings_by: { BTC: btSettingsFor("BTC"), ETH: btSettingsFor("ETH") } } : { settings: btSettings() };
+    const r = await api("/api/backtest", { start: P.start, end: P.end, ...body });
     if (!r.ok) { $("dsBtMsg").textContent = r.error; return; }
     $("dsBtOut").innerHTML = ""; $("dsBtGo").hidden = true; $("dsBtStop").hidden = false; pollBt();
   };
@@ -306,10 +335,18 @@ function buildBt() {
 }
 
 function coverText() {
-  const c = CFG.coverage;
-  const data = c ? `BTC minute data on file: ${c[0]} to ${c[1]}.` : "No BTC minute data on file: press Download minute data (public Delta data, no login), then run.";
-  $("dsCover").textContent = data + " Blank dates = the last 250 sessions. " + (recOn() ? `Recovery is ON. ${recPlan()}.`
-    : "BTC runs round the clock by default. Each straddle sits in the daily option that expires at 17:30 IST; at 17:15 IST it rolls into the next day's expiry. Change the entry and square-off times for a fixed window.");
+  const C = CFG.coverage, u = P.underlying;
+  const c = both() ? (C.BTC && C.ETH ? [C.BTC[0] > C.ETH[0] ? C.BTC[0] : C.ETH[0], C.BTC[1] < C.ETH[1] ? C.BTC[1] : C.ETH[1]] : null) : C[u];
+  const label = both() ? "BTC + ETH" : u;
+  const rec = liveNames().filter(recOn);
+  const data = c ? `Minute data on file for ${label}: ${c[0]} to ${c[1]}.` : `No minute data on file for ${label}: press Download minute data (public Delta data, no login), then run.`;
+  if (rec.length) {
+    $("dsCover").textContent = data + ` Blank dates = the last 250 sessions. Recovery module ON. ${rec.map(recPlan).join(". ")}.`;
+    return;
+  }
+  const e = (P.btEntry || {})[u], x = (P.btExit || {})[u], D = CFG.defaults_by[u];
+  $("dsCover").textContent = data + " Blank dates = the last 250 sessions. " + ((e || x) ? `This backtest enters at ${e || D.entry_time} IST and squares off at ${x || D.exit_time} IST (its own times; live paper uses the Settings tab). ` : "")
+    + `${label} ${both() ? "run" : "runs"} round the clock (00:00 to 23:59 IST every day). Each straddle sits in the daily option that expires at 17:30 IST; at 17:15 IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Change the entry and square-off times on the Settings tab for a fixed window. The download fetches the last 365 days of public Delta candles.`;
 }
 
 async function pollDl() {
@@ -370,7 +407,7 @@ function dailyHeat(days) {
     for (let i = 0; i < lead && lead < cols; i++) cells.push(`<i class="cm-hc off"></i>`);
     for (let n = 1; n <= last; n++) {
       const wd = (lead + n - 1) % 7;
-      if (wd > 4 && !wkend) continue;                                                                             // BTC trades every day
+      if (wd > 4 && !wkend) continue;                                                                             // crypto trades every day
       const d = map[n];
       cells.push(d ? `<i class="cm-hc" data-day="${d.day}" style="${heatBg(heatVal(d), top)}" title="${d.day}: ${rs(d.net)} · ${pct(d.pct)} · ${d.cycles} cycle(s)${d.locked ? " · profit lock" : ""}${d.tlocked ? " · overall lock" : ""}${d.stopped ? " · stop loss" : ""}">${n}</i>` : `<i class="cm-hc off">${n}</i>`);
     }
@@ -389,7 +426,7 @@ function btHtml(R) {
   const m = R.metrics;
   if (!m.days) return `<p class="cm-err">No sessions traded.</p>`;
   const part = (n, x) => `<tr><td>${n}</td><td>${x.days}</td><td class="${cl(x.net)}">${rs(x.net)}</td><td class="${cl(x.avg)}">${rs(x.avg)}</td><td>${num(x.win_rate, 1)}%</td></tr>`;
-  return `<div class="cm-sum">${esc(R.start)} to ${esc(R.end)} · BTC · ${m.days} sessions · ${m.cycles} straddle cycles · lot ${R.settings.lot_size} × ${R.settings.lots}</div>
+  return `<div class="cm-sum">${esc(R.start)} to ${esc(R.end)} · ${R.underlying === "BOTH" ? "BTC + ETH together" : esc(R.underlying)} · ${m.days} sessions · ${m.cycles} straddle cycles · ${R.underlying === "BOTH" ? `BTC lot ${R.settings.BTC.lot_size} × ${R.settings.BTC.lots}, ETH lot ${R.settings.ETH.lot_size} × ${R.settings.ETH.lots}` : `lot ${R.settings.lot_size} × ${R.settings.lots}`}</div>
     <div class="cm-kpis" style="margin:8px 0">${kpi("Total net P&L", rs(m.total_net), cl(m.total_net))}${kpi("Average per day", rs(m.avg_day), cl(m.avg_day))}${kpi("Win rate (days)", num(m.win_rate, 1) + "%")}
       ${kpi("Winning / losing days", `${m.win_days} / ${m.loss_days}`)}${kpi("Max drawdown", rs(m.max_dd), "cm-dn")}${kpi("Max consecutive losing days", m.max_consec_loss)}
       ${kpi("Avg migrations per day", num(m.avg_migrations, 2))}${kpi("Best day", `${esc(m.best.day)} ${rs(m.best.net)}`, "cm-up")}${kpi("Worst day", `${esc(m.worst.day)} ${rs(m.worst.net)}`, "cm-dn")}</div>
@@ -399,8 +436,8 @@ function btHtml(R) {
       <div><h4>Monthly heat map <label class="cm-mute" style="font-weight:400">· show <select id="dsHeatMode"><option value="net" ${heatMode === "net" ? "selected" : ""}>Net ₹</option><option value="pct" ${heatMode === "pct" ? "selected" : ""}>Net % (sum of daily %)</option></select></label></h4><div class="cm-hmwrap" id="dsHeatM"></div></div></div>
     <p class="cm-warn">${esc(R.note)} ${R.skipped.length ? `${R.skipped.length} day(s) skipped for missing entry or square-off bars.` : ""} Data ends ${esc(R.data_end)}.</p>
     <h4>Daily heat map <span class="cm-mute">(one square per session; click a square for its cycles; green = profit, red = loss, deeper = larger)</span></h4><div class="cm-hd" id="dsHeatD"></div>
-    <h4>Days <span class="cm-mute">(click a day for its cycles)</span></h4><div class="cm-scroll" style="max-height:340px"><table class="cm-t" id="dsDays"><tr><th>Date</th><th>Expiry</th><th>DTE</th><th>Cycles</th><th>Start → end strike</th><th>Capital used</th><th>Gross</th><th>Charges</th><th>Net</th><th>Net %</th><th>Cumulative</th><th>Cum %</th></tr>
-      ${R.days.slice().reverse().map((d) => `<tr data-day="${esc(d.day)}" style="cursor:pointer"><td>${esc(d.day)}</td><td>${esc(d.expiry)}</td><td>${d.dte}</td><td>${d.cycles}</td><td>${d.start ?? "—"} → ${d.end ?? "—"}</td><td>${rs(d.capital)}</td><td class="${cl(d.gross)}">${rs(d.gross)}</td><td>${rs(d.charges)}</td><td class="${cl(d.net)}">${rs(d.net)}</td><td class="${cl(d.pct)}">${pct(d.pct)}${d.locked ? " 🔒" : ""}${d.tlocked ? " 🔒 overall" : ""}${d.stopped ? " ⛔" : ""}</td><td class="${cl(d.cum)}">${rs(d.cum)}</td><td class="${cl(d.cum_pct)}">${pct(d.cum_pct)}</td></tr>`).join("")}</table></div>
+    <h4>Days <span class="cm-mute">(click a day for its cycles)</span></h4><div class="cm-scroll" style="max-height:340px"><table class="cm-t" id="dsDays"><tr><th>Date</th><th>Expiry</th><th>DTE</th><th>Cycles</th><th>${R.underlying === "BOTH" ? "Net by coin" : "Start → end strike"}</th><th>Capital used</th><th>Gross</th><th>Charges</th><th>Net</th><th>Net %</th><th>Cumulative</th><th>Cum %</th></tr>
+      ${R.days.slice().reverse().map((d) => `<tr data-day="${esc(d.day)}" style="cursor:pointer"><td>${esc(d.day)}</td><td>${esc(d.expiry)}</td><td>${d.dte}</td><td>${d.cycles}</td><td>${R.underlying === "BOTH" ? Object.entries(d.coins || {}).map(([k, v]) => `${k} ${rs(v)}`).join(" · ") : `${d.start ?? "—"} → ${d.end ?? "—"}`}</td><td>${rs(d.capital)}</td><td class="${cl(d.gross)}">${rs(d.gross)}</td><td>${rs(d.charges)}</td><td class="${cl(d.net)}">${rs(d.net)}</td><td class="${cl(d.pct)}">${pct(d.pct)}${d.locked ? " 🔒" : ""}${d.tlocked ? " 🔒 overall" : ""}${d.stopped ? " ⛔" : ""}</td><td class="${cl(d.cum)}">${rs(d.cum)}</td><td class="${cl(d.cum_pct)}">${pct(d.cum_pct)}</td></tr>`).join("")}</table></div>
     <div id="dsCycles"></div><p><a class="cm-btn ghost" href="/api/backtest/cycles?format=csv">Download all cycles (CSV)</a></p>`;
 }
 
@@ -415,16 +452,17 @@ function wireBt() {
     if (!tr) return;
     const r = await api("/api/backtest/cycles?day=" + tr.dataset.day);
     if (!r.ok) return;
-    $("dsCycles").innerHTML = `<h4>Cycles on ${esc(tr.dataset.day)}</h4><div class="cm-scroll"><table class="cm-t"><tr><th>#</th><th>In</th><th>Out</th><th>Strike</th><th>CE in / out</th><th>PE in / out</th><th>Move</th><th>Premium in → out</th><th>Capital</th><th>Gross</th><th>Charges</th><th>Net</th><th>Net %</th></tr>
-      ${r.cycles.map((c) => `<tr><td>${c.seq}</td><td>${esc(hm(c.t_in))}</td><td>${esc(hm(c.t_out))}</td><td>${c.strike}</td><td>${num(c.ce_in)} / ${num(c.ce_out)}</td><td>${num(c.pe_in)} / ${num(c.pe_out)}</td><td>${esc(c.move)}</td><td>${num(c.prem_in)} → ${num(c.prem_out)}</td><td>${rs(c.capital)}</td><td class="${cl(c.gross)}">${rs(c.gross)}</td><td>${rs(c.charges)}</td><td class="${cl(c.net)}">${rs(c.net)}</td><td class="${cl(c.pct)}">${pct(c.pct)}</td></tr>`).join("")}</table></div>`;
+    const coin = bt && bt.result && bt.result.underlying === "BOTH";
+    $("dsCycles").innerHTML = `<h4>Cycles on ${esc(tr.dataset.day)}</h4><div class="cm-scroll"><table class="cm-t"><tr>${coin ? "<th>Coin</th>" : ""}<th>#</th><th>In</th><th>Out</th><th>Strike</th><th>CE in / out</th><th>PE in / out</th><th>Move</th><th>Premium in → out</th><th>Capital</th><th>Gross</th><th>Charges</th><th>Net</th><th>Net %</th></tr>
+      ${r.cycles.map((c) => `<tr>${coin ? `<td>${esc(c.underlying)}</td>` : ""}<td>${c.seq}</td><td>${esc(hm(c.t_in))}</td><td>${esc(hm(c.t_out))}</td><td>${c.strike}</td><td>${num(c.ce_in)} / ${num(c.ce_out)}</td><td>${num(c.pe_in)} / ${num(c.pe_out)}</td><td>${esc(c.move)}</td><td>${num(c.prem_in)} → ${num(c.prem_out)}</td><td>${rs(c.capital)}</td><td class="${cl(c.gross)}">${rs(c.gross)}</td><td>${rs(c.charges)}</td><td class="${cl(c.net)}">${rs(c.net)}</td><td class="${cl(c.pct)}">${pct(c.pct)}</td></tr>`).join("")}</table></div>`;
   };
 }
 
 /* ------------------------------------------------------------- settings */
 function buildSet() {
-  const D = CFG.defaults;
-  $("dsSet").innerHTML = `<p class="cm-mute">These settings apply to the next Start / Restart and to the backtest. Blank = the default shown. Live runs read the listed strikes and expiry from the exchange; the strike interval here is used by the backtest. A new cycle starts when spot moves N strikes from the ACTIVE straddle strike. To change the number of cycles, change N or set a daily maximum.</p>
-    <div class="cm-fields">${FIELDS.map(([k, l, st]) => `<label>${esc(l)}<input data-k="${k}" ${st === "text" ? 'type="text"' : `type="number" step="${st}"`} value="${esc(P.s[k] ?? "")}" placeholder="${esc(D[k])}"></label>`).join("")}<label>Strike already traded today <select data-k="repeat_strike">${opts([["allow", "Sell it again"], ["wait", "Do not repeat: wait for a new strike at ATM"]], P.s.repeat_strike || "allow")}</select></label><label>When max cycles is reached <select data-k="at_max_cycles">${opts([["close", "Close at the next move and stop for the day"], ["hold", "Hold the last straddle, no more migrations"]], P.s.at_max_cycles || "close")}</select></label></div>
+  const D = CFG.defaults_by[P.underlying];
+  $("dsSet").innerHTML = `<p class="cm-mute">Settings for <b>${esc(P.underlying)}</b> (switch the coin on the Live paper or Backtest tab). They apply to the next Start / Restart and to the backtest. Blank = the default shown. Live runs read the listed strikes and expiry from the exchange; the strike interval here is used by the backtest. A new cycle starts when spot moves N strikes from the ACTIVE straddle strike. To change the number of cycles, change N or set a daily maximum.</p>
+    <div class="cm-fields">${FIELDS.map(([k, l, st]) => `<label>${esc(l)}<input data-k="${k}" ${st === "text" ? 'type="text"' : `type="number" step="${st}"`} value="${esc(P.s[k] ?? "")}" placeholder="${esc(D[k] ?? CFG.defaults[k])}"></label>`).join("")}<label>Strike already traded today <select data-k="repeat_strike">${opts([["allow", "Sell it again"], ["wait", "Do not repeat: wait for a new strike at ATM"]], P.s.repeat_strike || "allow")}</select></label><label>When max cycles is reached <select data-k="at_max_cycles">${opts([["close", "Close at the next move and stop for the day"], ["hold", "Hold the last straddle, no more migrations"]], P.s.at_max_cycles || "close")}</select></label></div>
     ${recSettingsHtml()}
     <div id="dsReal"></div>
     <p><button id="dsReset" class="cm-btn ghost">Reset to defaults</button> <span id="dsSetMsg" class="cm-mute"></span></p>`;
@@ -459,7 +497,7 @@ function renderReal(r, note = "") {
       <label>Order type<select data-r="order_type">${opts([["limit", "Limit (price protected)"], ["market", "Market"]], v.order_type || "limit")}</select></label></div>
       <p class="${need.length ? "cm-mute" : "cm-up"}">${need.length ? `Still needed for ${c}: ${esc(need.join(", "))}.` : `${c}: all required settings are in.`}</p>`;
   };
-  el.innerHTML = `<h4>Delta Exchange: real trading (BTC)</h4>
+  el.innerHTML = `<h4>Delta Exchange: real trading (BTC / ETH)</h4>
     <p class="cm-warn">Real orders are connected on <b>testnet only</b> (demo money). With a coin switched ON and testnet keys saved, Start and Restart send real orders to Delta testnet; with it OFF they trade on paper. Production orders are refused. Fields marked * are required for a coin that is switched on.</p>
     <p class="cm-mute">Orders are immediate-or-cancel. If one leg does not fill, the other is bought back. Stop does not close an open straddle; Emergency square-off does. Testnet trades are kept apart from the paper history: <a href="/api/paper/cycles?format=csv&book=testnet">testnet cycles CSV</a>.</p>
     <p class="cm-mute">${r.keys_set ? `API key saved (ends ${esc(r.key_hint)}), ${esc(r.environment)}: ${esc(r.base_url)}.` : "No API key saved yet."} The keys are kept on this computer only. Delta only accepts trading keys from IP addresses you have allowed on the key.</p>
@@ -468,7 +506,7 @@ function renderReal(r, note = "") {
       <label>API key<input id="dsKey" type="password" autocomplete="off" placeholder="${r.keys_set ? "saved: leave blank to keep" : "required"}"></label>
       <label>API secret<input id="dsSecret" type="password" autocomplete="new-password" placeholder="${r.keys_set ? "saved: leave blank to keep" : "required"}"></label></div>
     <p><button id="dsKeySave" class="cm-btn ghost">Save API keys</button> <button id="dsKeyTest" class="cm-btn ghost" ${r.keys_set ? "" : "disabled"}>Test connection</button> <span id="dsKeyMsg" class="cm-mute"></span></p>
-    ${["BTC"].map(coin).join("")}
+    ${["BTC", "ETH"].map(coin).join("")}
     <p><label><input id="dsAck" type="checkbox" ${r.risk_ack ? "checked" : ""}> I understand that real trading uses my own money, and that selling options can lose more than the amount put in *</label></p>
     <p><button id="dsRealSave" class="cm-btn">Save real-trading settings</button> <span id="dsRealMsg" class="cm-mute">${esc(note)}</span></p>`;
   $("dsKeySave").onclick = async () => {

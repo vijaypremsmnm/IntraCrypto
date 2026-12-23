@@ -96,11 +96,28 @@ class Engine:
         if self.on_event:
             self.on_event(e)
 
+    @property
+    def check_every(self):
+        """Backtest only (backtest.walk): the stop-loss and profit locks are also tested every intrabar_pct % of spot INSIDE a minute bar,
+        not just at its open / extremes / close and at the roll levels. 0 when none of those limits is set (nothing to test)."""
+        if not any(self.s.get(k) for k in ("profit_lock_pct", "total_lock_pct", "day_loss_pct")):
+            return 0.0
+        return (self.s.get("intrabar_pct") or 0) / 100.0
+
+    def dist(self):
+        """How far spot may move from the active strike before the straddle is rolled. Normally trigger_steps strikes; with
+        roll_premium_pct > 0 it is that % of the premium collected for THIS straddle (never less than one strike), so a high-premium
+        (volatile) day gets a wider band and a quiet day a tighter one."""
+        pct = self.s.get("roll_premium_pct") or 0
+        if pct > 0:
+            return round(max((self.pos["ce"] + self.pos["pe"]) * pct / 100.0, self.s["step"]), 2)
+        return self.s["trigger_steps"] * self.s["step"]
+
     def up(self):
-        return self.pos["K"] + self.s["trigger_steps"] * self.s["step"] if self.pos else None
+        return self.pos["K"] + self.dist() if self.pos else None
 
     def dn(self):
-        return self.pos["K"] - self.s["trigger_steps"] * self.s["step"] if self.pos else None
+        return self.pos["K"] - self.dist() if self.pos else None
 
     def _minute(self, ts):
         """Minutes since midnight: what the entry and square-off times are compared with."""
@@ -207,7 +224,7 @@ class Engine:
         self.cum += net
         if self.broker:
             self.broker.realized += net
-        self.cycles.append(dict(seq=len(self.cycles) + 1, underlying=self.s.get("underlying", "NIFTY"), day=str(self.day), expiry=self.expiry, strike=p["K"], t_in=str(p["t_in"]), t_out=str(ts),
+        self.cycles.append(dict(seq=len(self.cycles) + 1, underlying=self.s.get("underlying", "BTC"), day=str(self.day), expiry=self.expiry, strike=p["K"], t_in=str(p["t_in"]), t_out=str(ts),
                                 ce_in=p["ce"], ce_out=ce_x, pe_in=p["pe"], pe_out=pe_x, qty=q, move=reason,
                                 prem_in=round(p["ce"] + p["pe"], 2), prem_out=round(ce_x + pe_x, 2), spot_in=p["spot_in"], spot_out=spot,
                                 gross=round(gross, 2), charges=charges, net=round(net, 2), cum=round(self.cum, 2),
@@ -291,8 +308,12 @@ class Engine:
                 self.status = "HALTED"
                 self.note(ts, "ALERT", "runaway guard: %d migrations, engine halted" % GUARD)
                 return
-            direction = "UP (CE ITM-%d / PE OTM-%d)" % (self.s["trigger_steps"], self.s["trigger_steps"]) if spot >= self.up() \
-                else "DOWN (PE ITM-%d / CE OTM-%d)" % (self.s["trigger_steps"], self.s["trigger_steps"])
+            if self.s.get("roll_premium_pct"):
+                d = self.dist()
+                direction = ("UP (+%g pts = %g%% of premium)" if spot >= self.up() else "DOWN (-%g pts = %g%% of premium)") % (d, self.s["roll_premium_pct"])
+            else:
+                direction = "UP (CE ITM-%d / PE OTM-%d)" % (self.s["trigger_steps"], self.s["trigger_steps"]) if spot >= self.up() \
+                    else "DOWN (PE ITM-%d / CE OTM-%d)" % (self.s["trigger_steps"], self.s["trigger_steps"])
             old = self.pos["K"]
             if self._max_reached(len(self.cycles) + 1):        # the open straddle is the last one allowed today
                 limit = self.s["max_cycles"]

@@ -1,8 +1,8 @@
 """LIVE runner (paper, or real orders on Delta testnet):  python -m intracrypto.paper --minutes 0
 
 Reads Delta Exchange India's public option bid/ask and simulates the fills; with --orders testnet, broker.py sends the orders to Delta's testnet. State is
-written to data/paper.json (the page reads it); every cycle and event is also saved to data/trades.db. The flag file
-data/stop.flag squares the book off and ends the run.
+written to data/paper.json (ETH: paper_ETH.json; the page reads it); every cycle and event is also saved to data/trades.db. The flag file
+data/stop.flag (ETH: stop_ETH.flag) squares the book off and ends the run. BTC and ETH can run side by side, each as its own process.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .config import hhmm, settings as mk_settings
 from .engine import Engine, PriceUnavailable, atm
 from . import recovery
 from .delta_feed import DeltaOptionsFeed, NoExpiry
+from . import underlyings as U
 from .paths import data_dir
 from . import broker as brk
 
@@ -34,12 +35,13 @@ CREATE TABLE IF NOT EXISTS open_pos (underlying TEXT PRIMARY KEY, doc TEXT);
 """
 
 
-def state_path() -> str:
-    return os.path.join(data_dir(), "paper.json")
+def state_path(underlying: str = "BTC") -> str:
+    """BTC keeps the original file names; ETH gets its own so both coins can run side by side."""
+    return os.path.join(data_dir(), "paper.json" if underlying == "BTC" else "paper_%s.json" % underlying)
 
 
-def flag_path() -> str:
-    return os.path.join(data_dir(), "stop.flag")
+def flag_path(underlying: str = "BTC") -> str:
+    return os.path.join(data_dir(), "stop.flag" if underlying == "BTC" else "stop_%s.flag" % underlying)
 
 
 def db_path() -> str:
@@ -62,24 +64,24 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     have = [r[1] for r in con.execute("PRAGMA table_info(cycles)")]
-    for col, kind in (("underlying", "TEXT"), ("capital", "REAL"), ("pct", "REAL"), ("session", "INTEGER"), ("order_ids", "TEXT")):    # older rows have no value (underlying: NIFTY)
+    for col, kind in (("underlying", "TEXT"), ("capital", "REAL"), ("pct", "REAL"), ("session", "INTEGER"), ("order_ids", "TEXT")):    # older rows have no value (underlying: BTC)
         if col not in have:
             con.execute("ALTER TABLE cycles ADD COLUMN %s %s" % (col, kind))
     con.commit()
     return con
 
 
-def write_state(doc: dict, path: str | None = None) -> None:
-    path = path or state_path()
+def write_state(doc: dict, path: str | None = None, underlying: str = "BTC") -> None:
+    path = path or state_path(underlying)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, default=str)
     os.replace(tmp, path)
 
 
-def load_state(path: str | None = None) -> dict:
+def load_state(path: str | None = None, underlying: str = "BTC") -> dict:
     try:
-        with open(path or state_path(), encoding="utf-8") as f:
+        with open(path or state_path(underlying), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -92,7 +94,7 @@ class Runner:
             self.s = recovery.window(self.s)
         self._stored = None
         self.name = self.s["underlying"]
-        self.minutes, self.path, self.sleep = minutes, path or state_path(), sleep
+        self.minutes, self.path, self.sleep = minutes, path or state_path(self.name), sleep
         self.orders, self.broker = orders, broker
         self.candle = self.s.get("execution_mode") == "candle"
         self._gate_mk = None                                    # close mode: the minute whose close was last judged
@@ -135,7 +137,7 @@ class Runner:
     def _pct_before(self, today) -> float:
         """Cumulative return (%) of this underlying's earlier paper sessions: each day's net over that day's capital, summed (the Cum % column)."""
         try:
-            rows = self.con.execute("SELECT SUM(net), MAX(capital) FROM cycles WHERE COALESCE(underlying, 'NIFTY') = ? AND day < ? AND capital > 0 GROUP BY day",
+            rows = self.con.execute("SELECT SUM(net), MAX(capital) FROM cycles WHERE COALESCE(underlying, 'BTC') = ? AND day < ? AND capital > 0 GROUP BY day",
                                     (self.name, today.isoformat())).fetchall()
             return float(sum(n / c * 100.0 for n, c in rows))
         except sqlite3.Error:
@@ -144,7 +146,7 @@ class Runner:
     def _sold_today(self, today) -> list:
         """(expiry, strike) of every cycle this underlying completed today in the paper book, so a Restart keeps the day's limits."""
         try:
-            return [(str(e), k) for e, k in self.con.execute("SELECT expiry, strike FROM cycles WHERE COALESCE(underlying, 'NIFTY') = ? AND day = ?", (self.name, today.isoformat()))]
+            return [(str(e), k) for e, k in self.con.execute("SELECT expiry, strike FROM cycles WHERE COALESCE(underlying, 'BTC') = ? AND day = ?", (self.name, today.isoformat()))]
         except sqlite3.Error:
             return []
 
@@ -339,9 +341,9 @@ class Runner:
         while True:
             now = f.now()
             try:
-                if os.path.exists(flag_path()):
+                if os.path.exists(flag_path(self.name)):
                     try:
-                        os.remove(flag_path())
+                        os.remove(flag_path(self.name))
                     except OSError:
                         pass
                     self._finish(now, "EMERGENCY STOP", "emergency square-off requested")
@@ -462,14 +464,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--minutes", type=float, default=0, help="run for this long, then square off (0 = until the square-off time)")
     ap.add_argument("--settings", default="{}")
+    ap.add_argument("--underlying", default="BTC", choices=U.NAMES)
     ap.add_argument("--orders", default="paper", choices=("paper", "testnet"))
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
-        os.remove(flag_path())
+        os.remove(flag_path(a.underlying))
     except OSError:
         pass
-    Runner(json.loads(a.settings), a.minutes, orders=a.orders).run()
+    Runner(dict(json.loads(a.settings), underlying=a.underlying), a.minutes, orders=a.orders).run()
 
 
 if __name__ == "__main__":

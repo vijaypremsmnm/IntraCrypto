@@ -1,4 +1,4 @@
-"""Backtest on 1-minute BTC candles. Premiums are Black-Scholes from spot and trailing realised volatility x iv_multiplier:
+"""Backtest on 1-minute BTC / ETH candles. Premiums are Black-Scholes from spot and trailing realised volatility x iv_multiplier:
 INDICATIVE, not exact. The same Engine as the live paper runner decides every trade.
 
 Inside one minute the path is assumed open -> nearer extreme -> farther extreme -> close, and a gap beyond a threshold fills at
@@ -154,13 +154,13 @@ def metrics(days: list, cycles: list) -> dict:
                 expiry_day=part(exp), other_days=part(oth))
 
 
-def minute_frame(store=None) -> pd.DataFrame:
-    """1-minute BTC candles from the local Delta cache (cryptomom.db), as IST wall-clock bars. The `vix` column is the volatility
+def minute_frame(name: str = "BTC", store=None) -> pd.DataFrame:
+    """1-minute candles of the coin from the local Delta cache (candles.db), as IST wall-clock bars. The `vix` column is the volatility
     proxy: the trailing 24-hour realised volatility of 1-minute returns, annualised, in percent (Delta has no India-VIX equivalent here)."""
     store = store or candles.CandleStore()
-    df = store.load(candles.SYMBOL, "1m", 0, 4_000_000_000)
+    df = store.load(candles.symbol(name), "1m", 0, 4_000_000_000)
     if df.empty:
-        raise ValueError("No BTC minute data on file. Press Download minute data on the Backtest tab, then run again.")
+        raise ValueError("No %s minute data on file. Press Download minute data on the Backtest tab, then run again." % name)
     df = df[["open", "high", "low", "close"]].copy()
     df.index = df.index + pd.Timedelta(hours=5, minutes=30)            # candles are stamped UTC: show IST
     from .candle_exec import realised_vol                              # the live paper runner's candle mode reads the same figure
@@ -183,7 +183,8 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
     s = mk_settings(raw)
     if s["recovery"]:
         s = recovery.window(s)                                          # the recovery sessions replace the entry / square-off times
-    df = minute_frame()
+    name = s["underlying"]
+    df = minute_frame(name)
     overnight = bool(s.get("rec_overnight"))
     if overnight:                                                       # needs the start bar the evening before and the square-off bar on the day
         em, xm = hhmm(s["entry_time"]), hhmm(s["exit_time"])
@@ -241,6 +242,44 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
         d["cum"] = round(cum, 2)
         d["cum_pct"] = round(cum_pct, 3)          # running sum of each day's % return on that day's capital (not compounded)
     total = metrics([d for d in days if d["cycles"]], cycles)
-    return dict(recovery=recovery.report(days, total) if s["recovery"] else None, underlying="BTC", settings={k: v for k, v in s.items() if k != "costs"}, start=days[0]["day"] if days else None, end=days[-1]["day"] if days else None,
+    return dict(recovery=recovery.report(days, total) if s["recovery"] else None, underlying=name, settings={k: v for k, v in s.items() if k != "costs"}, start=days[0]["day"] if days else None, end=days[-1]["day"] if days else None,
                 data_end=str(df["d"].max()), metrics=total, days=days, cycles=cycles, skipped=skipped,
-                note="Premiums are Black-Scholes from BTC spot and the trailing 24-hour realised volatility x %.2f (no historical option prices are used): indicative, not exact." % s["iv_multiplier"])
+                note="Premiums are Black-Scholes from %s spot and the trailing 24-hour realised volatility x %.2f (no historical option prices are used): indicative, not exact." % (name, s["iv_multiplier"]))
+
+
+def run_both(raw_by: dict | None, start: str | None = None, end: str | None = None, progress: Callable | None = None,
+             cancel: Callable | None = None) -> dict:
+    """BTC and ETH backtested side by side with their own settings and merged into one account: each day's net, charges and capital are
+    the sum of the two coins (the % columns are on the combined capital). Locks and stop losses act per coin."""
+    names, results = ("BTC", "ETH"), {}
+    for n in names:
+        try:
+            results[n] = run(dict((raw_by or {}).get(n) or {}, underlying=n), start, end, (lambda m, n=n: progress and progress("%s: %s" % (n, m))), cancel)
+        except ValueError as exc:
+            raise ValueError("%s: %s" % (n, exc))
+    by = {}
+    for n in names:
+        for d in results[n]["days"]:
+            m = by.setdefault(d["day"], dict(day=d["day"], expiry=d["expiry"], dte=d["dte"], cycles=0, net=0.0, gross=0.0, charges=0.0, capital=0.0, migrations=0,
+                                             locked=False, tlocked=False, stopped=False, start=None, end=None, coins={}))
+            for k in ("cycles", "net", "gross", "charges", "capital", "migrations"):
+                m[k] += d[k]
+            for k in ("locked", "tlocked", "stopped"):
+                m[k] = m[k] or d.get(k, False)
+            m["coins"][n] = round(d["net"], 2)
+            m["sessions"] = m.get("sessions", 0) + d.get("sessions", 1)
+    days, cum, cum_pct = [], 0.0, 0.0
+    for day in sorted(by):
+        d = by[day]
+        for k in ("net", "gross", "charges", "capital"):
+            d[k] = round(d[k], 2)
+        d["pct"] = round(d["net"] / d["capital"] * 100, 3) if d["capital"] else 0.0
+        cum += d["net"]
+        cum_pct += d["pct"]
+        d["cum"], d["cum_pct"] = round(cum, 2), round(cum_pct, 3)
+        days.append(d)
+    cycles = sorted((c for n in names for c in results[n]["cycles"]), key=lambda c: (c["t_in"], c["underlying"]))
+    return dict(underlying="BOTH", settings={n: results[n]["settings"] for n in names}, start=days[0]["day"] if days else None, end=days[-1]["day"] if days else None,
+                data_end=min(results[n]["data_end"] for n in names), metrics=metrics([d for d in days if d["cycles"]], cycles), days=days, cycles=cycles,
+                skipped=sorted({x for n in names for x in results[n]["skipped"]}), parts={n: results[n]["metrics"] for n in names},
+                recovery=None, recovery_by={n: dict(report=results[n]["recovery"], days=[x for x in results[n]["days"] if x.get("recovery")]) for n in names if results[n].get("recovery")}, note=results["BTC"]["note"])

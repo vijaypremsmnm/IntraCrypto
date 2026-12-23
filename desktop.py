@@ -84,9 +84,11 @@ def main() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if not show_window():
         ask("IntraCrypto is open in your web browser.\n\nPress OK to close the app.", 0x40)
-    if web._running() and ask("Paper trading is still running.\n\nYes: keep it running in the background.\nNo: stop it now "
+    running = [n for n in web.U.NAMES if web._running(n)]
+    if running and ask("Paper trading is still running.\n\nYes: keep it running in the background.\nNo: stop it now "
                               "(an open straddle is not squared off).", 0x24) == 7:                            # 7 = No
-        web.stop_paper()
+        for n in running:
+            web.stop_paper(n)
     server.shutdown()
 
 

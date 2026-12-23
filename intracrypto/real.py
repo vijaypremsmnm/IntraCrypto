@@ -1,4 +1,4 @@
-"""Delta Exchange India settings for REAL trading of the BTC straddle (Settings tab).
+"""Delta Exchange India settings for REAL trading of the BTC / ETH straddle (Settings tab).
 
 This module stores the connection and the required safety limits, and checks the connection with a signed READ-ONLY call. Orders are
 placed by broker.py, on TESTNET only; it refuses to run unless missing(coin) is empty and it enforces these limits.
@@ -15,7 +15,7 @@ from . import crypto_orders
 from .paths import data_dir
 
 ORDERS_CONNECTED = "testnet"      # the only environment broker.py will send orders to
-COINS = ("BTC",)
+COINS = ("BTC", "ETH")
 URLS = {"testnet": "https://cdn-ind.testnet.deltaex.org", "production": crypto_orders.PROD_BASE}
 # name: (label, lowest, highest, whole number). All are required for a coin that is switched on; none has a default on purpose.
 LIMITS = {"max_lots": ("Maximum contracts per leg", 1, 100000, True),
