@@ -1,4 +1,4 @@
-"""Backtest on 1-minute BTC / ETH candles. Premiums are Black-Scholes from spot and trailing realised volatility x iv_multiplier:
+"""Backtest on 1-minute BTC / ETH / XAUT candles. Premiums are Black-Scholes from spot and trailing realised volatility x iv_multiplier:
 INDICATIVE, not exact. The same Engine as the live paper runner decides every trade.
 
 Inside one minute the path is assumed open -> nearer extreme -> farther extreme -> close, and a gap beyond a threshold fills at
@@ -16,6 +16,7 @@ from . import candles, recovery
 from .config import hhmm, settings as mk_settings
 from .engine import Engine, atm
 from .pricing import bs
+from .underlyings import NAMES
 
 
 def synthetic_pricer(s: dict, dte: int, vix_fn: Callable, day=None):
@@ -249,9 +250,9 @@ def run(raw: dict | None = None, start: str | None = None, end: str | None = Non
 
 def run_both(raw_by: dict | None, start: str | None = None, end: str | None = None, progress: Callable | None = None,
              cancel: Callable | None = None) -> dict:
-    """BTC and ETH backtested side by side with their own settings and merged into one account: each day's net, charges and capital are
+    """Every coin (BTC, ETH, XAUT) backtested side by side with their own settings and merged into one account: each day's net, charges and capital are
     the sum of the two coins (the % columns are on the combined capital). Locks and stop losses act per coin."""
-    names, results = ("BTC", "ETH"), {}
+    names, results = tuple(NAMES), {}
     for n in names:
         try:
             results[n] = run(dict((raw_by or {}).get(n) or {}, underlying=n), start, end, (lambda m, n=n: progress and progress("%s: %s" % (n, m))), cancel)

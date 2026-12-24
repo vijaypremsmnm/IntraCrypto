@@ -18,19 +18,20 @@ const cl = (v) => (v > 0 ? "cm-up" : v < 0 ? "cm-dn" : "");
 const hm = (s) => String(s || "").replace("T", " ").slice(11, 19);
 function shell() {
   $("dsPanel").innerHTML = `<div class="cm-wrap">
-    <div class="cm-note"><b>Paper trading, except when testnet orders are switched on in the Settings tab.</b> Paper runs read Delta Exchange India's public BTC and ETH option prices (no login) and simulate the fills. No real-money order is ever sent. Backtest premiums are rebuilt from the coin's price and its trailing 24-hour volatility, so backtest results are indicative.</div>
+    <div class="cm-note"><b>Paper trading, except when testnet orders are switched on in the Settings tab.</b> Paper runs read Delta Exchange India's public BTC, ETH and XAUT option prices (no login) and simulate the fills. No real-money order is ever sent. Backtest premiums are rebuilt from the coin's price and its trailing 24-hour volatility, so backtest results are indicative.</div>
     <div class="cm-tabs" role="tablist">${[["live", "Live paper"], ["bt", "Backtest"], ["set", "Settings"]].map(([k, l]) => `<button role="tab" data-tab="${k}" class="${P.tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div id="dsLive" class="cm-tab"></div><div id="dsBt" class="cm-tab"></div><div id="dsSet" class="cm-tab"></div></div>`;
   $("dsPanel").querySelector(".cm-tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) tab(b.dataset.tab); });
   buildLive(); buildBt(); buildSet();
 }
-const COINS = ["BTC", "ETH"];
+const COINS = ["BTC", "ETH", "XAUT"];
+const EXPIRY_CLOCK = { BTC: "17:30", ETH: "17:30", XAUT: "21:30" };      // each coin's daily expiry (IST)
 const coinSettings = (u) => (u === P.underlying ? P.s : (P.all[u] = P.all[u] || {}));
 const settingsFor = (u) => ({ ...coinSettings(u), underlying: u, profit_lock_pct: P.lockOn ? P.lockPct : 0, total_lock_pct: P.tLockOn ? P.tLockPct : 0, day_loss_pct: P.slOn ? P.slPct : 0 });
 const settings = () => settingsFor(P.underlying);
-const both = () => P.both;                                      // run BTC and ETH together
+const both = () => P.both;                                      // run every coin together
 const liveNames = () => (both() ? COINS : [P.underlying]);
-const bothBox = (id) => `<label title="Run BTC and ETH at the same time, each with its own settings"><input id="${id}" type="checkbox" ${P.both ? "checked" : ""}> Run BTC + ETH together</label>`;
+const bothBox = (id) => `<label title="Run BTC, ETH and XAUT at the same time, each with its own settings"><input id="${id}" type="checkbox" ${P.both ? "checked" : ""}> Run BTC + ETH + XAUT together</label>`;
 const opts = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
 const underSel = (id) => `<label>Coin <select id="${id}">${opts(CFG.underlyings.map((u) => [u.name, u.label]), P.underlying)}</select></label>`;
 function switchUnder(u) {                       // each coin keeps its own settings (an ETH lot size must not leak into BTC)
@@ -77,7 +78,7 @@ function tab(k) {
   poll();
 }
 
-/* ------------------------------------------------------------- first-half stop-loss recovery (BTC / ETH) */
+/* ------------------------------------------------------------- first-half stop-loss recovery (BTC / ETH / XAUT) */
 const REC_TIMES = [["rec_s1_start", "First session starts (IST)"], ["rec_ref", "Reference time (IST): only shown, no trade happens"], ["rec_s1_exit", "First session closes (IST)"], ["rec_s2_start", "Recovery session starts (IST)"], ["rec_s2_exit", "Recovery session closes (IST)"]];
 const recOn = (u) => (coinSettings(u).rec_enabled || "on") === "on";
 const recVal = (u, k) => coinSettings(u)[k] ?? CFG.defaults_by[u][k];
@@ -93,7 +94,7 @@ function recProblem() {                      // the same order rules the server 
   if ([a, ref, b, c, d].some((t) => !/^\d\d:\d\d$/.test(t))) return "Times must look like 09:30.";
   const day = Number(recVal(u, "rec_day_loss_pct")), sl = Number(recVal(u, "rec_sl_pct"));
   if (day > 0 && day <= sl) return `The maximum loss for the whole day must be more than the first session's ${sl}% stop-loss (or 0), otherwise recovery can never trade.`;
-  if (a === b || (a > b && a < "17:30")) return "The first session must start before its square-off, or the evening before (17:30 or later).";
+  if (a === b || (a > b && a < EXPIRY_CLOCK[u])) return `The first session must start before its square-off, or the evening before (${EXPIRY_CLOCK[u]} or later).`;
   if (a < b ? ref < a || ref > b : ref < a && ref > b) return "The rollover reference time must be inside the first session.";
   if (!(b < c)) return "The recovery session must start after the first session's square-off.";
   if (!(c < d)) return "The recovery session must start before its square-off.";
@@ -115,7 +116,7 @@ function recSettingsHtml() {
     <label>Lots in the recovery session<select data-k="rec_extra_lots_pct">${opts([["0", "Same as the first session"], ["25", "25% more than the first session"], ["50", "50% more than the first session"]], String(val("rec_extra_lots_pct")))}</select></label>
     ${num_("rec_day_loss_pct", "Maximum loss for the whole day (% of capital). 0 = no maximum", 0.25)}
     ${num_("rec_capital", "Capital for the first session in ₹. 0 = use the margin the trade needs", 10000)}</div>
-    <p class="cm-mute">While this is ON, the session times above are used instead of the entry and square-off times. A first session start of 17:30 or later means the evening before. The "Daily stop loss" on the Live and Backtest tabs applies to the recovery session only. More lots mean a bigger possible loss as well as a bigger possible gain. A fast move can lose a little more than a stop-loss.</p>`;
+    <p class="cm-mute">While this is ON, the session times above are used instead of the entry and square-off times. A first session start at or after the coin's expiry time (17:30 IST for BTC / ETH, 21:30 for XAUT) means the evening before. The "Daily stop loss" on the Live and Backtest tabs applies to the recovery session only. More lots mean a bigger possible loss as well as a bigger possible gain. A fast move can lose a little more than a stop-loss.</p>`;
 }
 
 const OUTCOME = { RECOVERED: ["cm-up", "✔ Recovered"], PARTIAL: ["cm-warn", "◐ Partly recovered"], UNRECOVERED: ["cm-dn", "✖ Not recovered"] };
@@ -227,7 +228,7 @@ function updHelp() {
   if (hint) hint.textContent = "(0 = keep running, day after day, until you press Stop)";
   if (el) el.textContent = rec
     ? `Recovery is ON (change it on the Settings tab). ${liveNames().filter(recOn).map(recPlan).join(". ")}. A run started with "Run for" 0 repeats every day until you press Stop, and a restart carries on from the saved state. Stop does not square off; Emergency square-off closes the straddle and ends the day.`
-    : `${both() ? "BTC and ETH trade" : P.underlying + " trades"} round the clock by default (${D.entry_time} to ${D.exit_time} IST), so Start works at any hour: it sells the straddle at the next price. At ${D.roll_time} IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Stop ends the run without squaring off; use Emergency square-off to close first.`;
+    : `${both() ? "BTC, ETH and XAUT trade" : P.underlying + " trades"} round the clock by default (${D.entry_time} to ${D.exit_time} IST), so Start works at any hour: it sells the straddle at the next price. At ${D.roll_time} IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Stop ends the run without squaring off; use Emergency square-off to close first.`;
 }
 
 function buildLive() {
@@ -326,7 +327,7 @@ function buildBt() {
   $("dsFrom").onchange = (e) => { P.start = e.target.value; save(); };
   $("dsTo").onchange = (e) => { P.end = e.target.value; save(); };
   $("dsBtGo").onclick = async () => {
-    const body = both() ? { underlying: "BOTH", settings_by: { BTC: btSettingsFor("BTC"), ETH: btSettingsFor("ETH") } } : { settings: btSettings() };
+    const body = both() ? { underlying: "BOTH", settings_by: Object.fromEntries(COINS.map((n) => [n, btSettingsFor(n)])) } : { settings: btSettings() };
     const r = await api("/api/backtest", { start: P.start, end: P.end, ...body });
     if (!r.ok) { $("dsBtMsg").textContent = r.error; return; }
     $("dsBtOut").innerHTML = ""; $("dsBtGo").hidden = true; $("dsBtStop").hidden = false; pollBt();
@@ -336,8 +337,8 @@ function buildBt() {
 
 function coverText() {
   const C = CFG.coverage, u = P.underlying;
-  const c = both() ? (C.BTC && C.ETH ? [C.BTC[0] > C.ETH[0] ? C.BTC[0] : C.ETH[0], C.BTC[1] < C.ETH[1] ? C.BTC[1] : C.ETH[1]] : null) : C[u];
-  const label = both() ? "BTC + ETH" : u;
+  const c = both() ? (COINS.every((n) => C[n]) ? [COINS.map((n) => C[n][0]).sort().pop(), COINS.map((n) => C[n][1]).sort()[0]] : null) : C[u];      // the days every coin has
+  const label = both() ? "BTC + ETH + XAUT" : u;
   const rec = liveNames().filter(recOn);
   const data = c ? `Minute data on file for ${label}: ${c[0]} to ${c[1]}.` : `No minute data on file for ${label}: press Download minute data (public Delta data, no login), then run.`;
   if (rec.length) {
@@ -346,7 +347,7 @@ function coverText() {
   }
   const e = (P.btEntry || {})[u], x = (P.btExit || {})[u], D = CFG.defaults_by[u];
   $("dsCover").textContent = data + " Blank dates = the last 250 sessions. " + ((e || x) ? `This backtest enters at ${e || D.entry_time} IST and squares off at ${x || D.exit_time} IST (its own times; live paper uses the Settings tab). ` : "")
-    + `${label} ${both() ? "run" : "runs"} round the clock (00:00 to 23:59 IST every day). Each straddle sits in the daily option that expires at 17:30 IST; at 17:15 IST it rolls into the next day's expiry, and an open straddle is carried past midnight. Change the entry and square-off times on the Settings tab for a fixed window. The download fetches the last 365 days of public Delta candles.`;
+    + `${label} ${both() ? "run" : "runs"} round the clock (00:00 to 23:59 IST every day). Each straddle sits in the daily option that expires at 17:30 IST (XAUT: 21:30 IST); 15 minutes before that it rolls into the next day's expiry, and an open straddle is carried past midnight. Change the entry and square-off times on the Settings tab for a fixed window. The download fetches the last 365 days of public Delta candles.`;
 }
 
 async function pollDl() {
@@ -426,7 +427,7 @@ function btHtml(R) {
   const m = R.metrics;
   if (!m.days) return `<p class="cm-err">No sessions traded.</p>`;
   const part = (n, x) => `<tr><td>${n}</td><td>${x.days}</td><td class="${cl(x.net)}">${rs(x.net)}</td><td class="${cl(x.avg)}">${rs(x.avg)}</td><td>${num(x.win_rate, 1)}%</td></tr>`;
-  return `<div class="cm-sum">${esc(R.start)} to ${esc(R.end)} · ${R.underlying === "BOTH" ? "BTC + ETH together" : esc(R.underlying)} · ${m.days} sessions · ${m.cycles} straddle cycles · ${R.underlying === "BOTH" ? `BTC lot ${R.settings.BTC.lot_size} × ${R.settings.BTC.lots}, ETH lot ${R.settings.ETH.lot_size} × ${R.settings.ETH.lots}` : `lot ${R.settings.lot_size} × ${R.settings.lots}`}</div>
+  return `<div class="cm-sum">${esc(R.start)} to ${esc(R.end)} · ${R.underlying === "BOTH" ? "BTC + ETH + XAUT together" : esc(R.underlying)} · ${m.days} sessions · ${m.cycles} straddle cycles · ${R.underlying === "BOTH" ? COINS.map((n) => `${n} lot ${R.settings[n].lot_size} × ${R.settings[n].lots}`).join(", ") : `lot ${R.settings.lot_size} × ${R.settings.lots}`}</div>
     <div class="cm-kpis" style="margin:8px 0">${kpi("Total net P&L", rs(m.total_net), cl(m.total_net))}${kpi("Average per day", rs(m.avg_day), cl(m.avg_day))}${kpi("Win rate (days)", num(m.win_rate, 1) + "%")}
       ${kpi("Winning / losing days", `${m.win_days} / ${m.loss_days}`)}${kpi("Max drawdown", rs(m.max_dd), "cm-dn")}${kpi("Max consecutive losing days", m.max_consec_loss)}
       ${kpi("Avg migrations per day", num(m.avg_migrations, 2))}${kpi("Best day", `${esc(m.best.day)} ${rs(m.best.net)}`, "cm-up")}${kpi("Worst day", `${esc(m.worst.day)} ${rs(m.worst.net)}`, "cm-dn")}</div>
@@ -497,7 +498,7 @@ function renderReal(r, note = "") {
       <label>Order type<select data-r="order_type">${opts([["limit", "Limit (price protected)"], ["market", "Market"]], v.order_type || "limit")}</select></label></div>
       <p class="${need.length ? "cm-mute" : "cm-up"}">${need.length ? `Still needed for ${c}: ${esc(need.join(", "))}.` : `${c}: all required settings are in.`}</p>`;
   };
-  el.innerHTML = `<h4>Delta Exchange: real trading (BTC / ETH)</h4>
+  el.innerHTML = `<h4>Delta Exchange: real trading (BTC / ETH / XAUT)</h4>
     <p class="cm-warn">Real orders are connected on <b>testnet only</b> (demo money). With a coin switched ON and testnet keys saved, Start and Restart send real orders to Delta testnet; with it OFF they trade on paper. Production orders are refused. Fields marked * are required for a coin that is switched on.</p>
     <p class="cm-mute">Orders are immediate-or-cancel. If one leg does not fill, the other is bought back. Stop does not close an open straddle; Emergency square-off does. Testnet trades are kept apart from the paper history: <a href="/api/paper/cycles?format=csv&book=testnet">testnet cycles CSV</a>.</p>
     <p class="cm-mute">${r.keys_set ? `API key saved (ends ${esc(r.key_hint)}), ${esc(r.environment)}: ${esc(r.base_url)}.` : "No API key saved yet."} The keys are kept on this computer only. Delta only accepts trading keys from IP addresses you have allowed on the key.</p>
@@ -506,7 +507,7 @@ function renderReal(r, note = "") {
       <label>API key<input id="dsKey" type="password" autocomplete="off" placeholder="${r.keys_set ? "saved: leave blank to keep" : "required"}"></label>
       <label>API secret<input id="dsSecret" type="password" autocomplete="new-password" placeholder="${r.keys_set ? "saved: leave blank to keep" : "required"}"></label></div>
     <p><button id="dsKeySave" class="cm-btn ghost">Save API keys</button> <button id="dsKeyTest" class="cm-btn ghost" ${r.keys_set ? "" : "disabled"}>Test connection</button> <span id="dsKeyMsg" class="cm-mute"></span></p>
-    ${["BTC", "ETH"].map(coin).join("")}
+    ${COINS.map(coin).join("")}
     <p><label><input id="dsAck" type="checkbox" ${r.risk_ack ? "checked" : ""}> I understand that real trading uses my own money, and that selling options can lose more than the amount put in *</label></p>
     <p><button id="dsRealSave" class="cm-btn">Save real-trading settings</button> <span id="dsRealMsg" class="cm-mute">${esc(note)}</span></p>`;
   $("dsKeySave").onclick = async () => {

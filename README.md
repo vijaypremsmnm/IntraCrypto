@@ -1,6 +1,6 @@
 # IntraCrypto
 
-BTC and ETH options short straddle on Delta Exchange India, with first-half stop-loss recovery. Pick BTC or ETH on the Live and Backtest tabs, or tick "Run BTC + ETH together" (each coin has its own settings, lots and run). Paper trading and backtest, plus real orders on Delta **testnet** (demo money) when switched on in the Settings tab. Real-money orders are refused.
+BTC, ETH and XAUT (tokenised gold) options short straddle on Delta Exchange India, with first-half stop-loss recovery. Pick BTC, ETH or XAUT on the Live and Backtest tabs, or tick "Run BTC + ETH + XAUT together" (each coin has its own settings, lots and run). Paper trading and backtest, plus real orders on Delta **testnet** (demo money) when switched on in the Settings tab. Real-money orders are refused.
 
 Testnet API keys are entered on the Settings tab and kept in `delta_keys.json` in the data folder. Testnet trades go to `trades_testnet.db`, apart from the paper history.
 
@@ -23,7 +23,7 @@ To rebuild the installer after a code change (needs Inno Setup 6): `powershell -
 | `intracrypto/config.py`, `underlyings.py` | Every setting and its default; each coin's own contract size, strike interval and defaults |
 | `intracrypto/paper.py`, `delta_feed.py` | Live paper run on Delta's public option prices |
 | `intracrypto/broker.py`, `real.py`, `crypto_orders.py` | Testnet orders, their safety limits and the signed Delta calls |
-| `intracrypto/backtest.py`, `candles.py` | Backtest and the BTC / ETH 1-minute price download |
+| `intracrypto/backtest.py`, `candles.py` | Backtest and the BTC / ETH / XAUT 1-minute price download |
 | `static/`, `templates/` | The page |
 | `data/` | Price history, paper trades and state. Set `INTRACRYPTO_DATA` to keep it elsewhere |
 

@@ -102,7 +102,7 @@ class Runner:
         if self.candle and orders == "testnet":
             raise ValueError("Candle execution is for paper trading only: real orders must follow live quotes.")
         if orders == "testnet" and self.s["kind"] != "crypto":
-            raise ValueError("Real orders are connected for BTC and ETH only.")
+            raise ValueError("Real orders are connected for BTC, ETH and XAUT only.")
         self.con = con if con is not None else connect(testnet_db_path() if orders == "testnet" else None)
         self.feed = feed
         self.started = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")

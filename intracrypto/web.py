@@ -76,7 +76,7 @@ def api_backtest():
     b = request.get_json(silent=True) or {}
     raw_by = None
     try:
-        if b.get("underlying") == "BOTH":                                  # BTC + ETH together, each with its own settings
+        if b.get("underlying") == "BOTH":                                  # every coin together, each with its own settings
             raw_by = {n: dict((b.get("settings_by") or {}).get(n) or {}, underlying=n) for n in U.NAMES}
             for raw in raw_by.values():
                 cfg.settings(raw)

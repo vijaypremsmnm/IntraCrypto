@@ -1,11 +1,11 @@
-"""Settings for the BTC / ETH straddle. Every value is editable on the page (blank = the default here)."""
+"""Settings for the BTC / ETH / XAUT straddle. Every value is editable on the page (blank = the default here)."""
 from __future__ import annotations
 
 from typing import Mapping
 
 from .underlyings import NAMES, spec
 
-EXPIRY_CLOCK = "17:30"          # Delta settles one option expiry per coin every day at this time (IST)
+EXPIRY_CLOCK = "17:30"          # BTC / ETH: Delta settles one option expiry per coin every day at this time (IST); a coin's own spec["expiry_clock"] wins (XAUT: 21:30)
 MARGIN_PCT = 0.095              # margin estimate = quantity x spot x this
 
 # name: (default, lowest, highest)
@@ -67,10 +67,11 @@ def settings(raw: Mapping | None = None) -> dict:
     # with recovery on, the session times replace these two (recovery.window), so whatever was typed in them is not checked
     if not two and hhmm(out["entry_time"]) >= hhmm(out["exit_time"]):
         raise ValueError("The entry time must be before the square-off time.")
-    if hhmm(out["roll_time"]) >= hhmm(EXPIRY_CLOCK):
-        raise ValueError("The expiry roll time must be before the 17:30 IST option expiry.")
-    if not two and hhmm(out["roll_time"]) < hhmm(out["exit_time"]) < hhmm(EXPIRY_CLOCK):
-        raise ValueError("The square-off time must be before the roll time (%s) or after the 17:30 IST expiry." % out["roll_time"])
+    expiry = sp.get("expiry_clock", EXPIRY_CLOCK)
+    if hhmm(out["roll_time"]) >= hhmm(expiry):
+        raise ValueError("The expiry roll time must be before the %s IST option expiry." % expiry)
+    if not two and hhmm(out["roll_time"]) < hhmm(out["exit_time"]) < hhmm(expiry):
+        raise ValueError("The square-off time must be before the roll time (%s) or after the %s IST expiry." % (out["roll_time"], expiry))
     out["carry"] = bool(hhmm(out["entry_time"]) == 0 and hhmm(out["exit_time"]) >= 23 * 60 + 59)     # round the clock: hold past midnight
     if 0 < out["rec_target_pct"] < 100:     # stopping short of the loss could never count as a full recovery
         out["rec_target_pct"] = 100
@@ -81,8 +82,8 @@ def settings(raw: Mapping | None = None) -> dict:
             raise ValueError("The maximum loss for the whole day must be more than the first session's %g%% stop-loss (or 0 for no maximum), "
                              "otherwise the recovery session can never trade." % out["rec_sl_pct"])
         out["rec_overnight"] = a > b             # e.g. 23:30 to 11:55: it starts the evening before, in the next day's expiry
-        if a == b or (a > b and a < hhmm(EXPIRY_CLOCK)):
-            raise ValueError("The first session must start before its square-off, or the evening before (17:30 or later).")
+        if a == b or (a > b and a < hhmm(expiry)):
+            raise ValueError("The first session must start before its square-off, or the evening before (%s or later)." % expiry)
         if not (a <= ref <= b if a < b else ref >= a or ref <= b):
             raise ValueError("The rollover reference time must be inside the first session.")
         if not b < c:
@@ -95,6 +96,6 @@ def settings(raw: Mapping | None = None) -> dict:
     out["step"] = int(out["step"] or sp["step"])                     # 0 = this coin's usual strike interval (live runs read the real one)
     out["lot_size"] = float(out["lot_size"] or sp["lot_size"])
     out["qty"] = round(int(out["lots"]) * out["lot_size"], 6)
-    out["expiry_clock_min"] = hhmm(EXPIRY_CLOCK)
+    out["expiry_clock_min"] = hhmm(expiry)
     out["costs"], out["margin_pct_of_notional"] = {}, MARGIN_PCT
     return out
